@@ -321,3 +321,65 @@ hdc shell aa start -a EntryAbility -b com.riscv.visualteaching --ps riscvSelfTes
 重新赋值尺寸会清空画布内容，于是板端出现“拍照后预览全黑、识别 0 块积木”的现象。
 现在拍照后只重置识别结果状态、不再重设画布尺寸，并保留 `[vision-canvas]` 像素统计日志
 （`capture` / `analyze-before` / `analyze-after` 的 avg/min/max 与识别块数）用于后续回归。
+
+### 真机交互问题修复记录（黑屏 / 拖拽 / 卡顿）
+
+用户真机反馈：一碰就黑屏、左侧积木库拖不进画布、打开摄像头预览很卡。排查与修复如下。
+
+#### 1. 黑屏：ArkWeb 原生同层渲染递归崩溃
+
+崩溃日志（`/data/log/faultlog/faultlogger/cppcrash-com.riscv.visualteaching-*`）：
+
+```
+Reason: Signal:SIGSEGV(SEGV_MAPERR)@0x1 NULL pointer dereference
+#01 ArkWebStringStructToClass(ArkWebString const&)
+#02..#116 ArkWebHandlerImpl::OnNativeEmbedVisibilityChange(ArkWebString const&, bool)+42
+```
+
+这是板端 ArkWeb 4.1 在原生同层渲染可见性回调里的无限递归（栈溢出），发生在页面可见性/渲染状态变化时（点按、切前后台、屏幕休眠唤醒等），表现为整页黑屏。
+
+处理：
+
+- `Index.ets` 显式关闭同层渲染：`.enableNativeEmbedMode(false)`；
+- 增加渲染崩溃自恢复：`.onRenderExited(...)` 里记录日志并自动 `controller.refresh()`，即使再次触发也会自动恢复页面，不会一直黑屏；
+- 屏幕常亮：`EntryAbility.onWindowStageCreate` 调用 `mainWindow.setWindowKeepScreenOn(true)`，避免演示中自动休眠（休眠唤醒也是崩溃触发点之一）。
+
+#### 2. 拖拽失效：OH 运行时判定错误 + 浏览器手势抢占
+
+两个原因：
+
+- **运行时判定错误**：ArkWeb 注入 `javaScriptProxy` 的时机晚于页面脚本执行，
+  `window.OpenHarmonyBridge` 在 `app.js` 初始化时是 `undefined`，导致 `runtime.isOpenHarmony=false`，
+  OH 专用触摸拖拽（`touchstart` + 幽灵块）从未绑定。改为 **UA 兜底判定**（`/OpenHarmony|ArkWeb/i`），
+  `openharmony-bridge.js` 也改成每次调用时懒取桥对象。
+- **手势被浏览器滚动抢占**：`touch-action: manipulation` 让浏览器把拖拽当滚动，触发 `touchcancel` 中断拖拽。
+  OH 样式里把 `.block-chip/.macro-chip/.operand-chip/.slot/.instruction-card` 改为 `touch-action: none`。
+
+修复后真机验证：左侧积木库拖入画布可新增指令，画布积木可拖动改位置。
+
+#### 3. 卡顿：预览解码开销 + ArkWeb 相机服务不稳定
+
+- helper 预览取帧间隔 180ms → 320ms，预览画布宽 760 → 520px（识别仍用最后一帧 1280x720 全分辨率），
+  预览时 CPU 从约 75% 单核降到约 20–35%；
+- OH 端不再枚举/使用 ArkWeb `getUserMedia` 摄像头（只保留板端 helper 与相册/上传），
+  避免多媒体相机服务与 `usb_host` 在该镜像上被反复触发导致系统服务崩溃循环；
+- 能力探测改为懒加载（打开视觉对话框时才查相机列表），且 USB 枚举只在“摄像头诊断”里执行。
+
+#### 4. 识别速度与提示
+
+板端默认离线（`networkOcr: false`）：模板匹配完仍有关键标签未匹配时，不再尝试加载 CDN 上的 Tesseract，
+避免十几秒白等；提示改为“当前离线识别：N 个标签未匹配本机模板，请手动校正。”
+
+#### 5. 修复后的真机界面
+
+| 摄像头预览（离线模板匹配） | 离线识别结果（未匹配标签提示手动校正） |
+| --- | --- |
+| ![预览](images/vision-preview-offline.png) | ![离线识别结果](images/vision-offline-result.png) |
+
+#### 6. 排障工具
+
+- `uitest screenCap -p /data/local/tmp/x.png` 可截真机屏幕（比 snapshot_display 好用，无需开发者模式）；
+- `power-shell timeout -o 3600000` 可临时关掉自动息屏；`power-shell wakeup` 唤醒；
+- 崩溃日志目录 `/data/log/faultlog/faultlogger/`（应用 SIGSEGV）与 `/data/log/faultlog/temp/`（系统服务）；
+- 注意：板端 WebView 的 CSS 视口是 1280x720（物理 1920x1080 按 1.5 倍密度渲染），
+  `uitest` 坐标是物理像素，页面内 `event.clientX/Y` 是 CSS 像素，两者相差 1.5 倍。

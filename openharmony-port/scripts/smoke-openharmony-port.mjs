@@ -186,7 +186,27 @@ if (!appIndex.includes("./src/camera-source.js")) {
 const visionController = await readFile(join(appRoot, "src", "vision-controller.js"), "utf8");
 if (!visionController.includes("resetAnalysisResult") || !visionController.includes("[vision-canvas]")) {
   throw new Error("vision-controller must keep the capture ordering fix (resetAnalysisResult) and canvas diagnostics.");
-}if (appIndex.indexOf("camera-source.js") > appIndex.indexOf("vision-controller.js")) {
+}const appScript = await readFile(join(appRoot, "src", "app.js"), "utf8");
+if (!/OpenHarmony\|ArkWeb/i.test(appScript)) {
+  throw new Error("app.js must detect the OpenHarmony runtime via UA (ArkWeb proxy injection is late).");
+}
+const ohBridge = await readFile(join(appRoot, "openharmony-bridge.js"), "utf8");
+if (!ohBridge.includes("ArkWeb") || ohBridge.includes("const bridge = window.OpenHarmonyBridge;")) {
+  throw new Error("openharmony-bridge.js must resolve the ArkWeb proxy lazily with UA fallback.");
+}
+const ohCss = await readFile(join(appRoot, "openharmony-port.css"), "utf8");
+if (!/\.block-chip[\s\S]{0,400}touch-action: none/.test(ohCss)) {
+  throw new Error("openharmony-port.css must set touch-action: none for draggable block chips.");
+}
+const indexPageSource = await readFile(join(portRoot, "entry", "src", "main", "ets", "pages", "Index.ets"), "utf8");
+if (!indexPageSource.includes("enableNativeEmbedMode(false)") || !indexPageSource.includes("onRenderExited")) {
+  throw new Error("Index.ets must disable native embed mode and recover from render crashes.");
+}
+const entryAbilitySource = await readFile(join(portRoot, "entry", "src", "main", "ets", "entryability", "EntryAbility.ets"), "utf8");
+if (!entryAbilitySource.includes("setWindowKeepScreenOn")) {
+  throw new Error("EntryAbility must keep the screen on during teaching demos.");
+}
+if (appIndex.indexOf("camera-source.js") > appIndex.indexOf("vision-controller.js")) {
   throw new Error("camera-source.js must be loaded before vision-controller.js.");
 }
 if (!openHarmonyCss.includes(".vision-dialog") || !openHarmonyCss.includes(".vision-media-stage")) {

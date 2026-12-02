@@ -110,6 +110,8 @@
       return;
     }
     try {
+      // 打开对话框时才探测板端能力（相机列表），避免页面加载阶段打扰相机服务。
+      cameraApi.refreshBoardCapabilities?.();
       const previous = dom.cameraSelect.value;
       const devices = await cameraApi.listDevices();
       dom.cameraSelect.innerHTML = devices.length
@@ -268,15 +270,18 @@
         return;
       }
       const context = canvas.getContext("2d", { willReadFrequently: true });
+      // 一次性取整幅像素再抽样，避免上千次 getImageData 调用拖慢主线程。
+      const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
       const sampleStep = Math.max(1, Math.floor(Math.min(canvas.width, canvas.height) / 40));
+      const data = imageData.data;
       let sum = 0;
       let count = 0;
       let min = 255;
       let max = 0;
       for (let y = 0; y < canvas.height; y += sampleStep) {
         for (let x = 0; x < canvas.width; x += sampleStep) {
-          const pixel = context.getImageData(x, y, 1, 1).data;
-          const value = (pixel[0] + pixel[1] + pixel[2]) / 3;
+          const offset = ((y * canvas.width) + x) * 4;
+          const value = (data[offset] + data[offset + 1] + data[offset + 2]) / 3;
           sum += value;
           count += 1;
           if (value < min) min = value;
@@ -316,6 +321,7 @@
       logCanvasStats("analyze-before", session.sourceCanvas);
       const result = await vision.analyzeCanvas(session.sourceCanvas, {
         runOcr: dom.ocrToggle.checked,
+        allowNetworkOcr: cameraConfig.networkOcr !== false,
         instructionDefinitions: bridge.instructionDefinitions,
         maxAnalysisWidth: cameraConfig.analysisMaxWidth,
         maxAnalysisHeight: cameraConfig.analysisMaxHeight,

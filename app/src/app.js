@@ -178,6 +178,18 @@
       document.addEventListener("touchcancel", cancelOhTouchDrag, { passive: false });
       document.addEventListener("mousemove", handleOhMouseMove);
       document.addEventListener("mouseup", handleOhMouseUp);
+      // 触摸链路诊断：确认事件能到达 webview 以及落在哪个元素上。
+      document.addEventListener("touchstart", (event) => {
+        const target = event.target instanceof Element
+          ? `${event.target.tagName}.${String(event.target.className || "").split(" ")[0]}`
+          : "?";
+        const point = readTouchPoint(event);
+      }, true);
+      document.addEventListener("mousedown", (event) => {
+        const target = event.target instanceof Element
+          ? `${event.target.tagName}.${String(event.target.className || "").split(" ")[0]}`
+          : "?";
+      }, true);
     }
     renderRegisterSelector();
     dom.customLabelInput.replaceChildren(...window.RiscVVision.PHYSICAL_LABEL_NAMES.map((name) =>
@@ -195,11 +207,15 @@
   }
 
   function createRuntimeInfo() {
+    // ArkWeb 注入 javaScriptProxy 的时机晚于页面脚本执行，启动时 window.OpenHarmonyBridge
+    // 可能是 undefined；用 UA 兜底判断，否则 OH 专用触摸拖拽逻辑不会绑定（表现为"积木拖不动"）。
+    const userAgent = String(navigator.userAgent || "");
+    const uaIsOpenHarmony = /OpenHarmony|ArkWeb/i.test(userAgent);
     const fallback = {
-      isOpenHarmony: Boolean(window.OpenHarmonyBridge),
-      platform: window.OpenHarmonyBridge ? "OpenHarmony" : "Web",
-      shell: window.OpenHarmonyBridge ? "ArkWeb" : "Browser",
-      targetDisplay: window.OpenHarmonyBridge ? "1920x1080" : "responsive"
+      isOpenHarmony: Boolean(window.OpenHarmonyBridge) || uaIsOpenHarmony,
+      platform: window.OpenHarmonyBridge || uaIsOpenHarmony ? "OpenHarmony" : "Web",
+      shell: window.OpenHarmonyBridge || uaIsOpenHarmony ? "ArkWeb" : "Browser",
+      targetDisplay: window.OpenHarmonyBridge || uaIsOpenHarmony ? "1920x1080" : "responsive"
     };
     if (!window.RiscVOpenHarmony?.getRuntimeInfo) return fallback;
     try {

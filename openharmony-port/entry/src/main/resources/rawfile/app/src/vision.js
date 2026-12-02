@@ -1314,7 +1314,7 @@
       && Math.abs(item.centerX - peer.centerX) > instruction.width * 0.22));
   }
 
-  async function recognizeDetections(sourceCanvas, analysis, detections, recoveryDetections, onProgress) {
+  async function recognizeDetections(sourceCanvas, analysis, detections, recoveryDetections, onProgress, allowNetworkOcr = true) {
     // Complete local matching first, so an unavailable OCR network cannot erase it.
     for (let index = 0; index < detections.length; index += 1) {
       const detection = detections[index];
@@ -1352,6 +1352,8 @@
     }
     const pending = detections.filter((item) => !item.templateMatched && !item.unsupportedOpcode);
     if (!pending.length) return;
+    // 板端离线运行时跳过在线 OCR 组件加载，避免 CDN 超时白等十几秒。
+    if (allowNetworkOcr === false) return;
     const worker = await getOcrWorker(onProgress);
     for (let index = 0; index < pending.length; index += 1) {
       const detection = pending[index];
@@ -1409,9 +1411,16 @@
     const warnings = [];
     if (options.runOcr !== false && (detections.length || stickeredBlocks.recoveryDetections.length)) {
       try {
-        await recognizeDetections(sourceCanvas, analysis, detections, stickeredBlocks.recoveryDetections, onProgress);
+        await recognizeDetections(sourceCanvas, analysis, detections, stickeredBlocks.recoveryDetections,
+          onProgress, options.allowNetworkOcr !== false);
       } catch (error) {
         warnings.push(error instanceof Error ? error.message : "补充 OCR 暂时不可用，请手动校正未识别标签。");
+      }
+    }
+    if (options.runOcr !== false && options.allowNetworkOcr === false) {
+      const pendingCount = detections.filter((item) => !item.templateMatched && !item.unsupportedOpcode).length;
+      if (pendingCount > 0) {
+        warnings.push(`当前离线识别：${pendingCount} 个标签未匹配本机模板，请手动校正。`);
       }
     }
 

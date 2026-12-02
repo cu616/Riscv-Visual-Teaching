@@ -110,12 +110,18 @@ body {
   white-space: nowrap;
 }
 
-button,
+button {
+  touch-action: manipulation;
+}
+
+/* 触摸拖动积木时必须阻止浏览器把它当成滚动/缩放手势，
+ * 否则 touchcancel 会中断自定义 OH 拖拽，表现为"积木拖不动"。 */
 .block-chip,
+.macro-chip,
 .operand-chip,
 .slot,
 .instruction-card {
-  touch-action: manipulation;
+  touch-action: none;
 }
 
 .program-canvas {

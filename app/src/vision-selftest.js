@@ -151,6 +151,7 @@
         instructionDefinitions: definitions,
         // 打印标签模板识别是离线本机匹配；保持开启才能得到完整程序。
         runOcr: true,
+        allowNetworkOcr: false,
         maxAnalysisWidth: options.maxAnalysisWidth,
         maxAnalysisHeight: options.maxAnalysisHeight,
         onProgress: (message) => console.log(`[vision-selftest] ${message}`)

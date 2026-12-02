@@ -23,7 +23,9 @@
   const DEFAULT_HELPER_URLS = ["http://127.0.0.1:8555", "http://localhost:8555"];
   const HELPER_PROBE_TIMEOUT = 700;
   const HELPER_FRAME_TIMEOUT = 2500;
-  const HELPER_POLL_INTERVAL = 180;
+  // 板端 CPU 解码 1280x720 JPEG 较贵，预览取帧间隔放宽到 220ms（约 4.5fps），
+  // 降低打开摄像头时的整机卡顿；识别仍使用最后一帧全分辨率画面。
+  const HELPER_POLL_INTERVAL = 320;
   const PICK_PHOTO_POLL_INTERVAL = 200;
   const PICK_PHOTO_TIMEOUT = 120000;
 
@@ -36,9 +38,10 @@
       analysisMaxWidth: 960,
       analysisMaxHeight: 760,
       defaultOcr: true,
+      networkOcr: true,
       // ArkWeb 会按 canvas 的 width/height 属性渲染，CSS 高度约束不可靠，
-      // 预览画布因此主动缩到 760px 以内，避免把对话框下方按钮挤出可视区。
-      previewMaxWidth: 640
+      // 预览画布因此主动缩到 560px 以内，避免把对话框下方按钮挤出可视区。
+      previewMaxWidth: 520
     },
     devices: [],
     helpers: [],
@@ -86,7 +89,10 @@
 
   function isOpenHarmony() {
     const g = pageGlobal();
-    return Boolean(g.OpenHarmonyBridge || g.OpenHarmonyCamera || g.RiscVOpenHarmony?.available);
+    if (g.OpenHarmonyBridge || g.OpenHarmonyCamera || g.RiscVOpenHarmony?.available) return true;
+    // ArkWeb 的 JS 代理可能晚于页面脚本注入，用 UA 兜底。
+    const userAgent = String(g.navigator?.userAgent || "");
+    return /OpenHarmony|ArkWeb/i.test(userAgent);
   }
 
   function getOhCameraProxy() {
@@ -474,25 +480,39 @@
     Object.assign(state.config, overrides);
     if (overrides.helperUrls) state.config.helperUrls = overrides.helperUrls.slice();
     if (getOhCameraProxy()) {
-      // OpenHarmony 端默认使用更快的识别参数，可在 ArkTS 桥里通过
-      // getCameraCapabilities().analysis 覆盖。
+      // OpenHarmony 端默认使用更快的识别参数；桥里的能力值在打开对话框时
+      // 由 refreshBoardCapabilities() 懒加载，避免启动页面就探测相机/USB 服务。
       state.config.analysisMaxWidth = 880;
       state.config.analysisMaxHeight = 680;
-    }
-    if (isOpenHarmony() && getOhCameraProxy()?.getCameraCapabilities) {
-      const capabilities = callOhCamera("getCameraCapabilities");
-      if (capabilities?.analysisMaxWidth) state.config.analysisMaxWidth = Number(capabilities.analysisMaxWidth);
-      if (capabilities?.analysisMaxHeight) state.config.analysisMaxHeight = Number(capabilities.analysisMaxHeight);
-      if (typeof capabilities?.defaultOcr === "boolean") state.config.defaultOcr = capabilities.defaultOcr;
-      if (Array.isArray(capabilities?.helperUrls) && capabilities.helperUrls.length) {
-        state.config.helperUrls = capabilities.helperUrls.slice();
-      }
+      // 板端默认离线：未匹配标签不再尝试加载在线 OCR（CDN 不可达会白等超时）。
+      state.config.networkOcr = false;
     }
     return { ...state.config };
   }
 
+  /* 板端能力懒加载：只在打开视觉对话框 / 诊断时调用，避免页面加载阶段
+   * 频繁探测相机与 USB 服务（USB 枚举可能触发板端 usb_host 服务重启）。 */
+  function refreshBoardCapabilities() {
+    if (!isOpenHarmony() || !getOhCameraProxy()?.getCameraCapabilities) return null;
+    const capabilities = callOhCamera("getCameraCapabilities");
+    if (!capabilities || capabilities.ok === false) return null;
+    if (capabilities.analysisMaxWidth) state.config.analysisMaxWidth = Number(capabilities.analysisMaxWidth);
+    if (capabilities.analysisMaxHeight) state.config.analysisMaxHeight = Number(capabilities.analysisMaxHeight);
+    if (typeof capabilities.defaultOcr === "boolean") state.config.defaultOcr = capabilities.defaultOcr;
+    if (typeof capabilities.networkOcr === "boolean") state.config.networkOcr = capabilities.networkOcr;
+    if (Array.isArray(capabilities.helperUrls) && capabilities.helperUrls.length) {
+      state.config.helperUrls = capabilities.helperUrls.slice();
+    }
+    return capabilities;
+  }
+
   async function listDevices(options = {}) {
-    const browserDevices = await listBrowserDevices({ requestPermission: Boolean(options.requestPermission) });
+    // 板端稳定性优先：ArkWeb getUserMedia 会走多媒体相机服务（MIPI/USB 相机），
+    // 在该系统镜像上容易连带触发 camera_service / usb_host 异常。
+    // 因此 OH 端只提供板端伴随服务（helper）帧源，浏览器相机仅在诊断里探测。
+    const browserDevices = isOpenHarmony()
+      ? []
+      : await listBrowserDevices({ requestPermission: Boolean(options.requestPermission) });
     let helpers = state.helpers;
     if (options.probeHelpers !== false && shouldProbeHelpers()) {
       helpers = await probeHelpers();
@@ -750,6 +770,7 @@
     pickPhoto,
     pauseFramePreview,
     probeHelpers,
+    refreshBoardCapabilities,
     captureInto,
     startPreview,
     stopPreview,

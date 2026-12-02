@@ -123,6 +123,20 @@ struct Index {
         .javaScriptAccess(true)
         .domStorageAccess(true)
         .fileAccess(true)
+        /* 板端 ArkWeb 4.1 在原生同层渲染可见性变化时会递归崩溃（SIGSEGV），
+         * 本项目不需要同层渲染，显式关闭以避开该缺陷。 */
+        .enableNativeEmbedMode(false)
+        .onRenderExited((event: OnRenderExitedEvent) => {
+          hilog.error(DOMAIN, TAG, `render exited, reason=${event.renderExitReason}, reloading web content`);
+          // 渲染进程崩溃后页面会黑屏，自动刷新恢复，避免演示中断。
+          setTimeout(() => {
+            try {
+              this.controller.refresh();
+            } catch (error) {
+              hilog.error(DOMAIN, TAG, `refresh after render exit failed: ${JSON.stringify(error)}`);
+            }
+          }, 400);
+        })
         .onPermissionRequest((event: OnPermissionRequestEvent) => {
           this.handlePermissionRequest(event);
         })

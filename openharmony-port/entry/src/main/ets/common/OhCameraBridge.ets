@@ -59,6 +59,7 @@ interface CameraCapabilitiesPayload {
   analysisMaxWidth: number;
   analysisMaxHeight: number;
   defaultOcr: boolean;
+  networkOcr: boolean;
 }
 
 interface CameraDiagnosticsPayload {
@@ -83,6 +84,8 @@ export default class OhCameraBridge {
   private permissionState: string = 'unknown';
   private picked: PickedPhotoState = { state: 'idle', name: '', dataUrl: '', reason: '' };
   private picking: boolean = false;
+  private capabilitiesCache: CameraCapabilitiesPayload | null = null;
+  private capabilitiesCachedAt: number = 0;
 
   setContext(context: common.UIAbilityContext): void {
     this.context = context;
@@ -129,6 +132,20 @@ export default class OhCameraBridge {
   /* ------------------------------------------------------------------ */
 
   getCameraCapabilities(): string {
+    /* 普通能力查询只读相机列表，不枚举 USB 设备：
+     * 板端 usb_host 服务在 USB 枚举时可能崩溃重启，进而拖慢整机。
+     * USB 列表仅在用户主动打开“摄像头诊断”时才查询。 */
+    const now: number = Date.now();
+    if (this.capabilitiesCache !== null && now - this.capabilitiesCachedAt < 10000) {
+      return JSON.stringify(this.capabilitiesCache);
+    }
+    const payload: CameraCapabilitiesPayload = this.buildCapabilities(false);
+    this.capabilitiesCache = payload;
+    this.capabilitiesCachedAt = now;
+    return JSON.stringify(payload);
+  }
+
+  private buildCapabilities(includeUsb: boolean): CameraCapabilitiesPayload {
     const payload: CameraCapabilitiesPayload = {
       ok: true,
       platform: 'OpenHarmony',
@@ -142,7 +159,8 @@ export default class OhCameraBridge {
       helperUrls: ['http://127.0.0.1:8555', 'http://localhost:8555'],
       analysisMaxWidth: 880,
       analysisMaxHeight: 680,
-      defaultOcr: true
+      defaultOcr: true,
+      networkOcr: false
     };
     if (this.context !== null) {
       try {
@@ -171,6 +189,7 @@ export default class OhCameraBridge {
         payload.recommendedSource = 'board-helper';
       }
     }
+    if (!includeUsb) return payload;
     try {
       const devices: Array<usbManager.USBDevice> = usbManager.getDevices();
       payload.usbDeviceCount = devices.length;
@@ -188,7 +207,7 @@ export default class OhCameraBridge {
     } catch (error) {
       hilog.warn(DOMAIN, TAG, `usbManager.getDevices failed: ${JSON.stringify(error)}`);
     }
-    return JSON.stringify(payload);
+    return payload;
   }
 
   listCameras(): string {
@@ -202,7 +221,7 @@ export default class OhCameraBridge {
     lines.push(`oh: ${deviceInfo.osFullName} (sdk ${deviceInfo.sdkApiVersion})`);
     lines.push(`permission ${CAMERA_PERMISSION}: ${this.permissionState}`);
     try {
-      const capabilityPayload: CameraCapabilitiesPayload = JSON.parse(this.getCameraCapabilities()) as CameraCapabilitiesPayload;
+      const capabilityPayload: CameraCapabilitiesPayload = this.buildCapabilities(true);
       lines.push(`camera devices: ${capabilityPayload.cameraCount}`);
       if (capabilityPayload.cameraError.length > 0) lines.push(`camera error: ${capabilityPayload.cameraError}`);
       capabilityPayload.cameras.forEach((item: CameraDeviceInfo) => {

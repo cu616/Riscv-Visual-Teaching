@@ -278,10 +278,17 @@ async function testOpenHarmonyBridge() {
   assert.equal(camera.canPickPhoto(), true);
 
   const config = camera.configure();
-  assert.equal(config.analysisMaxWidth, 800);
-  assert.equal(config.analysisMaxHeight, 600);
-  assert.equal(config.defaultOcr, false);
-  assert.deepEqual(plain(config.helperUrls), ["http://127.0.0.1:8555"]);
+  // OH 端 configure() 只给静态默认值，桥能力改为打开对话框时懒加载。
+  assert.equal(config.analysisMaxWidth, 880);
+  assert.equal(config.defaultOcr, true);
+  const capabilitiesLoaded = camera.refreshBoardCapabilities();
+  assert.equal(capabilitiesLoaded.analysisMaxWidth, 800);
+  const applied = camera.getConfig();
+  assert.equal(applied.analysisMaxWidth, 800);
+  assert.equal(applied.analysisMaxHeight, 600);
+  assert.equal(applied.defaultOcr, false);
+  assert.deepEqual(plain(applied.helperUrls), ["http://127.0.0.1:8555"]);
+  assert.equal(applied.networkOcr, false, "OH defaults to offline OCR (no CDN wait)");
   assert.equal(camera.getConfig().analysisMaxWidth, 800);
 
   const picked = await camera.pickPhoto();

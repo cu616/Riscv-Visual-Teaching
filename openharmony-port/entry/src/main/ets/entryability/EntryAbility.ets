@@ -21,5 +21,17 @@ export default class EntryAbility extends UIAbility {
         hilog.error(DOMAIN, 'RiscVTeaching', `loadContent failed: ${JSON.stringify(err)}`);
       }
     });
+    // 教学演示场景：应用在前台时保持屏幕常亮，避免演示中途自动休眠黑屏。
+    windowStage.getMainWindow()
+      .then((mainWindow: window.Window) => {
+        mainWindow.setWindowKeepScreenOn(true)
+          .then(() => hilog.info(DOMAIN, 'RiscVTeaching', 'setWindowKeepScreenOn(true) ok'))
+          .catch((error: BusinessError) => {
+            hilog.warn(DOMAIN, 'RiscVTeaching', `setWindowKeepScreenOn failed: ${JSON.stringify(error)}`);
+          });
+      })
+      .catch((error: BusinessError) => {
+        hilog.warn(DOMAIN, 'RiscVTeaching', `getMainWindow failed: ${JSON.stringify(error)}`);
+      });
   }
 }
