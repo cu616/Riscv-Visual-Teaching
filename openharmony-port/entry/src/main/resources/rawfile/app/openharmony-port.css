@@ -387,3 +387,67 @@ body.harmony-workspace-mode .empty-slot {
 .harmony-stage {
   grid-template-columns: 170px minmax(0, 1fr);
 }
+
+/* ------------------------------------------------------------------ */
+/* 视觉模块（拍摄实体积木识别）在 1920x1080 触摸屏上的适配                */
+/* ------------------------------------------------------------------ */
+
+.vision-dialog {
+  width: min(1520px, calc(100vw - 48px));
+}
+
+.vision-dialog-body {
+  grid-template-columns: minmax(0, 1.05fr) minmax(420px, 0.95fr);
+  gap: 12px;
+}
+
+.vision-dialog-header,
+.vision-dialog-footer {
+  padding: 14px 18px;
+}
+
+.vision-dialog-header h2 {
+  font-size: 20px;
+}
+
+.vision-media-stage {
+  min-height: 340px;
+}
+
+.vision-camera-controls,
+.vision-analysis-controls {
+  gap: 10px;
+}
+
+.vision-camera-controls button,
+.vision-camera-controls .file-button,
+.vision-analysis-controls button {
+  min-height: 44px;
+  padding: 0 14px;
+  font-size: 14px;
+}
+
+.vision-camera-controls select,
+.vision-import-mode select {
+  min-height: 44px;
+  min-width: 220px;
+  font-size: 14px;
+}
+
+.vision-diagnostics pre {
+  max-height: 168px;
+}
+
+.vision-result-list {
+  max-height: none;
+}
+
+.vision-draft-card {
+  padding: 10px;
+}
+
+.vision-draft-card select,
+.vision-draft-card input {
+  min-height: 38px;
+  font-size: 14px;
+}

@@ -32,6 +32,8 @@ openharmony-port/local.properties
 openharmony-port/tools/node.exe
 openharmony-port/oh_modules/
 openharmony-port/entry/oh_modules/
+openharmony-port/native/ohcamera/build/
+.hvigor/
 logs/
 *.log
 .DS_Store

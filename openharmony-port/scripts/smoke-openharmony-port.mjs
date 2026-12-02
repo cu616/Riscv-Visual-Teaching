@@ -11,6 +11,7 @@ const requiredMarkers = [
   "./openharmony-port.css",
   "./openharmony-bridge.js",
   "./src/datapath.js",
+  "./src/camera-source.js",
   'id="programCanvas"',
   'id="instructionList"',
   'class="softbus-canvas-anchor"',
@@ -29,7 +30,12 @@ const requiredMarkers = [
   'id="workspaceHarmonyPanel"',
   'data-side-tab="machine"',
   'data-side-tab="code"',
-  'data-side-tab="notes"'
+  'data-side-tab="notes"',
+  'id="visionCaptureBtn"',
+  'id="visionDiagnoseBtn"',
+  'id="visionDiagnosticsPanel"',
+  'id="visionAnalyzeBtn"',
+  'id="visionVideo"'
 ];
 
 for (const marker of requiredMarkers) {
@@ -50,7 +56,13 @@ const requiredFiles = [
   "src/operand-model.js",
   "src/machine-state.js",
   "src/state-animation.js",
-  "src/app.js"
+  "src/printed-label-templates.js",
+  "src/printed-named-label-templates.js",
+  "src/printed-labels.js",
+  "src/vision.js",
+  "src/camera-source.js",
+  "src/app.js",
+  "src/vision-controller.js"
 ];
 
 for (const file of requiredFiles) {
@@ -72,8 +84,15 @@ const projectFiles = [
   "entry/src/main/module.json5",
   "entry/src/main/ets/entryability/EntryAbility.ets",
   "entry/src/main/ets/pages/Index.ets",
+  "entry/src/main/ets/common/OhCameraBridge.ets",
   "entry/src/main/resources/base/media/icon.png",
-  "entry/src/main/resources/base/media/startIcon.png"
+  "entry/src/main/resources/base/media/startIcon.png",
+  "native/ohcamera/ohcamera.c",
+  "native/ohcamera/build-ohcamera.ps1",
+  "native/ohcamera/README.md",
+  "scripts/oh-camera-diagnose.ps1",
+  "scripts/ohcamera-deploy.ps1",
+  "docs/USB摄像头与视觉模块移植.md"
 ];
 
 for (const file of projectFiles) {
@@ -123,4 +142,44 @@ if (!indexPage.includes("targetDisplay: '1920x1080'")) {
   throw new Error("OpenHarmony ArkTS bridge should identify the current 1920x1080 target display.");
 }
 
-console.log(`OpenHarmony rawfile smoke test passed. Checked ${requiredFiles.length + projectFiles.length} files.`);
+// ---- 视觉模块 / USB 摄像头移植检查 ----
+const cameraBridgePage = await readFile(join(portRoot, "entry", "src", "main", "ets", "common", "OhCameraBridge.ets"), "utf8");
+const cameraSource = await readFile(join(appRoot, "src", "camera-source.js"), "utf8");
+const moduleConfigText = await readFile(join(portRoot, "entry", "src", "main", "module.json5"), "utf8");
+const entryStrings = await readFile(join(portRoot, "entry", "src", "main", "resources", "base", "element", "string.json"), "utf8");
+const appIndex = await readFile(join(appRoot, "index.html"), "utf8");
+
+for (const marker of ["ohos.permission.CAMERA", "$string:camera_reason", "usedScene", "EntryAbility"]) {
+  if (!moduleConfigText.includes(marker)) {
+    throw new Error(`OpenHarmony module.json5 is missing camera permission marker: ${marker}`);
+  }
+}
+if (!entryStrings.includes("camera_reason")) {
+  throw new Error("OpenHarmony string.json must declare camera_reason for the CAMERA permission.");
+}
+for (const marker of ["onPermissionRequest", "OpenHarmonyCamera", "onShowFileSelector", "TYPE_VIDEO_CAPTURE", "ensureCameraPermission", "getCameraCapabilities"]) {
+  if (!indexPage.includes(marker) && !cameraBridgePage.includes(marker)) {
+    throw new Error(`OpenHarmony camera bridge is missing marker: ${marker}`);
+  }
+}
+for (const marker of ["getCameraDiagnostics", "pickPhoto", "readPickedPhoto", "usbManager.getDevices", "PhotoViewPicker", "Base64Helper", "recommendedSource"]) {
+  if (!cameraBridgePage.includes(marker)) {
+    throw new Error(`OpenHarmony OhCameraBridge is missing marker: ${marker}`);
+  }
+}
+for (const marker of ["RiscVVisionCamera", "helper-frame", "browser-video", "127.0.0.1:8555", "frame.jpg", "frame.rgba", "getCameraCapabilities"]) {
+  if (!cameraSource.includes(marker)) {
+    throw new Error(`app/src/camera-source.js is missing marker: ${marker}`);
+  }
+}
+if (!appIndex.includes("./src/camera-source.js")) {
+  throw new Error("app/index.html must load ./src/camera-source.js before the vision controller.");
+}
+if (appIndex.indexOf("camera-source.js") > appIndex.indexOf("vision-controller.js")) {
+  throw new Error("camera-source.js must be loaded before vision-controller.js.");
+}
+if (!openHarmonyCss.includes(".vision-dialog") || !openHarmonyCss.includes(".vision-media-stage")) {
+  throw new Error("OpenHarmony CSS should adapt the vision dialog for the 1080p touch screen.");
+}
+
+console.log(`OpenHarmony rawfile smoke test passed. Checked ${requiredFiles.length + projectFiles.length} files (visual module + USB camera bridge included).`);

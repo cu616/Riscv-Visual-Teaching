@@ -1,0 +1,61 @@
+{
+  "title": "OpenHarmony 板端摄像头诊断报告",
+  "generatedAt": "生成时间",
+  "repository": "仓库",
+  "device": "设备",
+  "sections": {
+    "system": "1. 系统与内核",
+    "uvc": "2. 内核 USB 摄像头（UVC）支持",
+    "cameraFramework": "3. OpenHarmony 相机框架",
+    "arkweb": "4. ArkWeb / WebView 版本",
+    "helper": "5. 板端 ohcamera 伴随服务",
+    "conclusion": "6. 结论与下一步"
+  },
+  "commands": {
+    "uname": "内核版本 uname -a",
+    "procVersion": "/proc/version",
+    "ohParams": "OpenHarmony 版本参数",
+    "videoDevices": "/dev/video* 设备",
+    "videoClass": "/sys/class/video4linux",
+    "kernelUvc": "内核配置 UVC",
+    "uvcModule": "uvcvideo 模块",
+    "dmesgUvc": "dmesg USB/uvc 日志",
+    "usbEnumeration": "USB 设备枚举",
+    "cameraProcess": "相机相关进程",
+    "cameraService": "相机能力服务",
+    "cameraVdi": "相机 VDI 库（/vendor）",
+    "cameraHcs": "相机 HCS 配置",
+    "webviewDump": "WebView 包信息",
+    "helperFiles": "ohcamera 是否存在",
+    "helperVersion": "ohcamera --version",
+    "helperList": "ohcamera --list-devices",
+    "helperProbe": "ohcamera --probe",
+    "helperStatus": "ohcamera 运行状态"
+  },
+  "conclusion": [
+    "按以下顺序判断：",
+    "1. /dev/video0 不存在：内核没有识别 USB 摄像头。先检查 USB 口（RV2 用 USB HOST 口）、线材、供电；再看 dmesg。",
+    "2. /dev/video0 存在、zcat /proc/config.gz 有 CONFIG_USB_VIDEO_CLASS=y：内核侧 OK。",
+    "3. /vendor/lib*/libcamera_external_usb_camera.so 存在：该镜像开启了 OpenHarmony USB 相机 VDI，可优先尝试 ArkWeb getUserMedia。",
+    "4. 只有 libcamera_host_vdi_impl_1.0.z.so：OpenHarmony 相机框架大概率看不到 UVC，请使用 ohcamera 伴随服务：",
+    "   powershell -ExecutionPolicy Bypass -File openharmony-port/scripts/ohcamera-deploy.ps1",
+    "5. ohcamera --list-devices 能看到设备：回到教学 App 的「拍摄识别 → 摄像头诊断」，确认伴随服务帧源可用。",
+    "",
+    "更多背景与硬件配置见 openharmony-port/docs/USB摄像头与视觉模块移植.md。"
+  ],
+  "mock": {
+    "note": "Mock 模式：未连接设备，使用示例输出验证脚本与报告格式。",
+    "systemOutput": "device: 0123456789ABCDEF\nLinux localhost 6.6.22 #1 SMP PREEMPT ... riscv64 GNU/Linux",
+    "uvcOutput": "crw-rw---- 1 root video 81, 0 Jan  1 00:00 /dev/video0\nvideo0\nCONFIG_USB_VIDEO_CLASS=y\nuvcvideo: Found UVC 1.00 device USB Camera",
+    "cameraFrameworkOutput": "ps: 412 1 camera_host\n/vendor/lib64/libcamera_host_vdi_impl_1.0.z.so",
+    "helperOutput": "/dev/video0  driver=uvcvideo card=\"USB Camera\" bus=usb-... caps=0x84a00001"
+  },
+  "console": {
+    "reportWritten": "diagnostic report written",
+    "shareHint": "share this file with the developer / AI assistant to decide the next hardware step.",
+    "noOutput": "(no output)",
+    "commandFailed": "(command failed: {0})",
+    "noDevice": "No OpenHarmony device found. Check the USB2.0 HOST/DEVICE cable, then: hdc kill; hdc start -r; hdc list targets",
+    "hdcNotFound": "hdc not found. Pass -HdcPath or install DevEco Studio toolchains."
+  }
+}

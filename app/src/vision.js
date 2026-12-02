@@ -1390,7 +1390,7 @@
     }
     const onProgress = options.onProgress || (() => {});
     onProgress("正在分析积木颜色和轮廓…");
-    const analysis = createAnalysisCanvas(sourceCanvas);
+    const analysis = createAnalysisCanvas(sourceCanvas, options.maxAnalysisWidth, options.maxAnalysisHeight);
     const imageData = analysis.context.getImageData(0, 0, analysis.canvas.width, analysis.canvas.height);
     let stickeredBlocks = detectStickeredBlocksFromImageData(imageData, imageData.width, imageData.height);
     const coolLight = coolLightGains(imageData, stickeredBlocks.detections);

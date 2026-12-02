@@ -1,6 +1,7 @@
 (function () {
   const vision = window.RiscVVision;
   const bridge = window.RiscVAppVisionBridge;
+  const cameraApi = window.RiscVVisionCamera;
   if (!vision || !bridge) return;
 
   const dom = {
@@ -21,11 +22,14 @@
     status: document.getElementById("visionStatus"),
     warnings: document.getElementById("visionWarnings"),
     resultList: document.getElementById("visionResultList"),
-    apply: document.getElementById("visionApplyBtn")
+    apply: document.getElementById("visionApplyBtn"),
+    diagnose: document.getElementById("visionDiagnoseBtn"),
+    diagnosticsPanel: document.getElementById("visionDiagnosticsPanel"),
+    diagnosticsText: document.getElementById("visionDiagnosticsText")
   };
 
   const session = {
-    stream: null,
+    camera: null,
     sourceCanvas: document.createElement("canvas"),
     result: null,
     drafts: [],
@@ -33,6 +37,14 @@
   };
 
   function init() {
+    cameraApi?.configure?.();
+    if (cameraApi && dom.ocrToggle) {
+      const config = cameraApi.getConfig();
+      // OpenHarmony 端默认关闭按需加载的 OCR（需要联网且耗时），
+      // 打印模板仍然在本机离线匹配。
+      if (typeof config.defaultOcr === "boolean") dom.ocrToggle.checked = config.defaultOcr;
+    }
+    installAlbumPickerIfNeeded();
     dom.trigger?.addEventListener("click", openDialog);
     dom.close?.addEventListener("click", closeDialog);
     dom.cancel?.addEventListener("click", closeDialog);
@@ -44,12 +56,25 @@
     dom.imageInput?.addEventListener("change", (event) => loadImageFile(event.target.files?.[0] || null));
     dom.analyze?.addEventListener("click", analyzePhoto);
     dom.apply?.addEventListener("click", applyResult);
+    dom.diagnose?.addEventListener("click", runCameraDiagnostics);
     dom.resultList?.addEventListener("click", handleResultClick);
     dom.resultList?.addEventListener("change", handleResultChange);
     dom.resultList?.addEventListener("input", handleResultInput);
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && !dom.backdrop?.hidden) closeDialog();
     });
+  }
+
+  function installAlbumPickerIfNeeded() {
+    if (!cameraApi?.canPickPhoto?.() || !dom.imageInput) return;
+    const button = document.createElement("button");
+    button.id = "visionPickPhotoBtn";
+    button.type = "button";
+    button.className = "file-button";
+    button.title = "从系统相册选择一张积木照片";
+    button.textContent = "相册选图";
+    button.addEventListener("click", pickPhotoFromAlbum);
+    dom.imageInput.closest(".file-button")?.before(button);
   }
 
   async function openDialog() {
@@ -66,19 +91,24 @@
   }
 
   async function refreshCameraList() {
-    if (!navigator.mediaDevices?.enumerateDevices) {
-      dom.cameraSelect.innerHTML = '<option value="">当前环境不支持摄像头枚举</option>';
+    if (!cameraApi) {
+      dom.cameraSelect.innerHTML = '<option value="">当前环境缺少摄像头组件</option>';
       dom.startCamera.disabled = true;
       return;
     }
     try {
       const previous = dom.cameraSelect.value;
-      const devices = (await navigator.mediaDevices.enumerateDevices()).filter((device) => device.kind === "videoinput");
+      const devices = await cameraApi.listDevices();
       dom.cameraSelect.innerHTML = devices.length
-        ? devices.map((device, index) => `<option value="${escapeHtml(device.deviceId)}">${escapeHtml(device.label || `摄像头 ${index + 1}`)}</option>`).join("")
-        : '<option value="">未发现摄像头</option>';
-      if (devices.some((device) => device.deviceId === previous)) dom.cameraSelect.value = previous;
-      dom.startCamera.disabled = !devices.length;
+        ? devices.map((device, index) => `<option value="${escapeHtml(device.id)}">${escapeHtml(device.label || `摄像头 ${index + 1}`)}</option>`).join("")
+        : `<option value="">${escapeHtml(cameraApi.isOpenHarmony() ? "未发现摄像头（可查看摄像头诊断）" : "未发现摄像头")}</option>`;
+      if (devices.some((device) => device.id === previous)) dom.cameraSelect.value = previous;
+      dom.startCamera.disabled = !devices.length || session.busy;
+      if (!devices.length) {
+        setStatus(cameraApi.isOpenHarmony()
+          ? "未发现系统可枚举的摄像头。请插好 USB 摄像头并启动板端伴随服务，或点击“摄像头诊断”查看原因。"
+          : "未发现可用摄像头，请连接外接摄像头或改用“上传照片”。");
+      }
     } catch (error) {
       dom.cameraSelect.innerHTML = '<option value="">无法读取摄像头列表</option>';
       dom.startCamera.disabled = true;
@@ -87,67 +117,95 @@
   }
 
   async function startCamera() {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setStatus("当前环境无法调用摄像头，请改用“上传照片”。", true);
+    if (!cameraApi) return;
+    const device = cameraApi.findDevice(dom.cameraSelect.value);
+    if (!device) {
+      setStatus("请先选择一个摄像头。", true);
       return;
     }
     stopCamera();
     setStatus("正在请求摄像头权限…");
+    dom.startCamera.disabled = true;
     try {
-      const deviceId = dom.cameraSelect.value;
-      const constraints = {
-        audio: false,
-        video: {
-          width: { ideal: 1920 },
-          height: { ideal: 1080 },
-          ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: "environment" } })
-        }
-      };
-      session.stream = await navigator.mediaDevices.getUserMedia(constraints);
-      dom.video.srcObject = session.stream;
-      await dom.video.play();
-      dom.video.hidden = false;
-      dom.preview.hidden = true;
+      const opened = await cameraApi.startPreview(device, {
+        video: dom.video,
+        canvas: dom.preview,
+        width: 1920,
+        height: 1080
+      });
+      session.camera = opened;
+      if (opened.mode === "browser-video") {
+        dom.video.hidden = false;
+        dom.preview.hidden = true;
+      } else {
+        dom.video.hidden = true;
+        dom.preview.hidden = false;
+      }
       dom.emptyState.hidden = true;
       dom.captureFrame.disabled = false;
       dom.startCamera.textContent = "重新取景";
-      setStatus("摄像头已连接。请让所有标签正对镜头，再点击“拍照”。");
+      setStatus(opened.hint || "摄像头已连接。请让所有标签正对镜头，再点击“拍照”。");
       await refreshCameraList();
+      dom.cameraSelect.value = device.id;
     } catch (error) {
       stopCamera();
       setStatus(readableCameraError(error), true);
+    } finally {
+      dom.startCamera.disabled = false;
     }
   }
 
   function stopCamera() {
-    session.stream?.getTracks().forEach((track) => track.stop());
-    session.stream = null;
+    cameraApi?.stopPreview?.();
+    session.camera = null;
     if (dom.video) dom.video.srcObject = null;
-    dom.captureFrame.disabled = true;
-    dom.startCamera.textContent = "打开摄像头";
+    if (dom.captureFrame) dom.captureFrame.disabled = true;
+    if (dom.startCamera) dom.startCamera.textContent = "打开摄像头";
   }
 
-  function captureFrame() {
-    const width = dom.video.videoWidth;
-    const height = dom.video.videoHeight;
-    if (!width || !height) {
-      setStatus("摄像头画面尚未准备好，请稍后再试。", true);
+  async function captureFrame() {
+    if (!session.camera || !cameraApi) {
+      setStatus("请先打开摄像头。", true);
       return;
     }
-    setSourceSize(width, height);
-    session.sourceCanvas.getContext("2d").drawImage(dom.video, 0, 0, width, height);
-    showSourcePreview();
-    setStatus("照片已获取。可以开始识别，或重新取景再拍一次。");
+    try {
+      const captured = await cameraApi.captureInto(session.sourceCanvas);
+      setSourceSize(captured.width, captured.height);
+      showSourcePreview();
+      setStatus("照片已获取。可以开始识别，或重新取景再拍一次。");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "拍照失败，请重试。", true);
+    }
   }
 
-  async function loadImageFile(file) {
+  async function pickPhotoFromAlbum() {
+    if (!cameraApi?.canPickPhoto?.()) return;
+    setStatus("正在打开系统相册…");
+    try {
+      const picked = await cameraApi.pickPhoto();
+      if (!picked) return;
+      await applyImageSource(picked.dataUrl, picked.name);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "读取相册照片失败。", true);
+    }
+  }
+
+  function loadImageFile(file) {
     if (!file) return;
     if (!file.type.startsWith("image/")) {
       setStatus("请选择 JPG、PNG、WebP 等图片文件。", true);
       return;
     }
+    const url = URL.createObjectURL(file);
+    applyImageSource(url, file.name).finally(() => {
+      URL.revokeObjectURL(url);
+      dom.imageInput.value = "";
+    });
+  }
+
+  async function applyImageSource(src, name) {
     try {
-      const image = await loadImage(URL.createObjectURL(file));
+      const image = await loadImage(src);
       const maxSide = 2400;
       const scale = Math.min(1, maxSide / Math.max(image.naturalWidth, image.naturalHeight));
       const width = Math.max(1, Math.round(image.naturalWidth * scale));
@@ -155,25 +213,17 @@
       setSourceSize(width, height);
       session.sourceCanvas.getContext("2d").drawImage(image, 0, 0, width, height);
       showSourcePreview();
-      setStatus(`已载入 ${file.name}，可以开始识别。`);
+      setStatus(`已载入 ${name || "积木照片"}，可以开始识别。`);
     } catch {
       setStatus("图片读取失败，请重新选择。", true);
-    } finally {
-      dom.imageInput.value = "";
     }
   }
 
   function loadImage(url) {
     return new Promise((resolve, reject) => {
       const image = new Image();
-      image.onload = () => {
-        URL.revokeObjectURL(url);
-        resolve(image);
-      };
-      image.onerror = () => {
-        URL.revokeObjectURL(url);
-        reject(new Error("image load failed"));
-      };
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error("image load failed"));
       image.src = url;
     });
   }
@@ -207,9 +257,12 @@
     dom.warnings.hidden = true;
     dom.resultList.innerHTML = '<div class="vision-result-empty"><span class="vision-spinner"></span>正在分析积木结构…</div>';
     try {
+      const cameraConfig = cameraApi?.getConfig?.() || {};
       const result = await vision.analyzeCanvas(session.sourceCanvas, {
         runOcr: dom.ocrToggle.checked,
         instructionDefinitions: bridge.instructionDefinitions,
+        maxAnalysisWidth: cameraConfig.analysisMaxWidth,
+        maxAnalysisHeight: cameraConfig.analysisMaxHeight,
         onProgress: (message) => setStatus(message)
       });
       session.result = result;
@@ -556,11 +609,30 @@
   function setBusy(busy) {
     session.busy = busy;
     dom.analyze.disabled = busy || !session.sourceCanvas.width;
-    dom.startCamera.disabled = busy;
-    dom.captureFrame.disabled = busy || !session.stream;
+    dom.startCamera.disabled = busy || !dom.cameraSelect?.value;
+    dom.captureFrame.disabled = busy || !session.camera;
     dom.imageInput.disabled = busy;
     dom.analyze.textContent = busy ? "识别中…" : "开始识别";
     updateApplyState();
+  }
+
+  async function runCameraDiagnostics() {
+    if (!cameraApi) {
+      setStatus("当前环境缺少摄像头组件，无法诊断。", true);
+      return;
+    }
+    if (dom.diagnosticsPanel) dom.diagnosticsPanel.hidden = false;
+    if (dom.diagnosticsText) dom.diagnosticsText.textContent = "正在采集诊断信息（会请求一次摄像头权限）…";
+    setStatus("正在运行摄像头诊断…");
+    try {
+      const report = await cameraApi.diagnostics({ testUserMedia: true, requestPermission: true });
+      if (dom.diagnosticsText) dom.diagnosticsText.textContent = report.lines.join("\n");
+      setStatus("摄像头诊断完成，结果见上方“摄像头诊断结果”。");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (dom.diagnosticsText) dom.diagnosticsText.textContent = `诊断失败：${message}`;
+      setStatus(`诊断失败：${message}`, true);
+    }
   }
 
   function setStatus(message, isError = false) {
@@ -569,10 +641,13 @@
   }
 
   function readableCameraError(error) {
+    const message = error instanceof Error ? error.message : String(error || "");
     if (error?.name === "NotAllowedError") return "摄像头权限被拒绝。请允许权限，或改用“上传照片”。";
     if (error?.name === "NotFoundError") return "没有找到可用摄像头，请连接外接摄像头或上传照片。";
     if (error?.name === "NotReadableError") return "摄像头正被其他程序占用，请关闭占用程序后重试。";
-    return "摄像头启动失败，请检查设备和浏览器权限。";
+    if (/板端|伴随服务|ohcamera/.test(message)) return message;
+    if (error?.name === "NotSupportedError") return `${message} 可改用“上传照片”，或启动板端 USB 摄像头伴随服务。`;
+    return `${message || "摄像头启动失败"}，请检查设备、权限与板端服务；也可点击“摄像头诊断”查看详情。`;
   }
 
   function escapeHtml(value) {

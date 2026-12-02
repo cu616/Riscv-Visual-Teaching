@@ -401,6 +401,7 @@
                 上传照片
                 <input id="visionImageInput" type="file" accept="image/*" />
               </label>
+              <button id="visionDiagnoseBtn" type="button" title="检查摄像头、板端 USB 摄像头服务与运行环境">摄像头诊断</button>
             </div>
             <div class="vision-media-stage">
               <video id="visionVideo" playsinline muted hidden></video>
@@ -410,6 +411,10 @@
                 <span>请打开摄像头拍照，或上传一张完整、清晰的积木程序照片。</span>
               </div>
             </div>
+            <details id="visionDiagnosticsPanel" class="vision-diagnostics" hidden>
+              <summary>摄像头诊断结果（可复制给开发同学）</summary>
+              <pre id="visionDiagnosticsText"></pre>
+            </details>
             <div class="vision-analysis-controls">
               <label class="vision-check-control">
                 <input id="visionOcrToggle" type="checkbox" checked />
@@ -464,8 +469,9 @@
     <script src="./src/printed-named-label-templates.js?v=20261122"></script>
     <script src="./src/printed-labels.js?v=20261122-2"></script>
     <script src="./src/vision.js?v=20261122-2"></script>
+    <script src="./src/camera-source.js?v=20261202"></script>
     <script src="./openharmony-bridge.js"></script>
     <script src="./src/app.js"></script>
-    <script src="./src/vision-controller.js?v=20261122"></script>
+    <script src="./src/vision-controller.js?v=20261202"></script>
   </body>
 </html>

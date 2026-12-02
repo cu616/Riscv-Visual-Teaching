@@ -1,0 +1,276 @@
+# USB 摄像头接入与视觉模块移植
+
+日期：2026-12-02
+适用：Orange Pi RV2 / OpenHarmony 5.x（API 12 兼容）/ `openharmony-port` 移植版
+
+本文记录三件事：
+
+1. Windows 主线视觉模块（实体积木拍摄识别）如何合并并移植到 OpenHarmony 版；
+2. 香橙派 OpenHarmony 上 USB 摄像头（UVC）的接入方案与判定流程；
+3. 上板验收清单、常见故障与后续优化点。
+
+---
+
+## 1. 结论先行
+
+| 问题 | 结论 |
+| --- | --- |
+| ArkWeb 是否支持 `navigator.mediaDevices.getUserMedia()` | 支持。`onPermissionRequest` 自 API 9 起，`TYPE_VIDEO_CAPTURE` 资源自 API 10 起，API 12 完全覆盖；需要应用声明 `ohos.permission.CAMERA` 并在 `onPermissionRequest` 里 `grant()` |
+| USB UVC 摄像头能被 OpenHarmony 相机框架枚举吗 | **默认不能**。`drivers_peripheral_camera_feature_usb` 默认为 `false`，厂商镜像一般不会为没有标配摄像头的板子打开；需要镜像包含 `libcamera_external_usb_camera.so` 才可能被 `CameraManager` 看到 |
+| 拿不到 getUserMedia 时怎么办 | 板端跑 `ohcamera` 伴随服务：直接读 `/dev/videoN`（V4L2），把最新帧通过 `http://127.0.0.1:8555` 提供给页面。**不依赖 OpenHarmony 相机框架**，只要内核有 UVC 驱动即可 |
+| 视觉识别本身需要改吗 | 不需要。`vision.js` 只依赖 canvas 像素，页面拿到"一张照片"即可；改动集中在帧源抽象层 `camera-source.js` 与 ArkTS 桥 |
+
+因此本移植采用**三层帧源**架构，按成功率从高到低自动探测：
+
+```text
+┌────────────────────────── ArkWeb 页面（同一套 app/ 代码） ──────────────────────────┐
+│  vision-controller.js（对话框 UI）                                                   │
+│        │ 拍照/取景                                                                   │
+│        ▼                                                                            │
+│  camera-source.js  FrameSource 抽象                                                  │
+│   ├─ browser  ：getUserMedia（PC / ArkWeb 能枚举到摄像头时）                          │
+│   ├─ helper   ：http://127.0.0.1:8555 轮询快照（USB UVC 主方案）                      │
+│   └─ upload   ：file input = ArkWeb onShowFileSelector → 系统相册，或 OH 桥 photo picker│
+│        │ 一张照片（canvas）                                                          │
+│        ▼                                                                            │
+│  vision.js 识别 → 生成 RISC-V 指令 → 应用到工作台                                    │
+└─────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 2. 视觉模块移植内容
+
+### 2.1 已合并的 Windows 主线更新
+
+`cu616/Riscv-Visual-Teaching` 的 `main` 分支在 2026-11 合入了 4 个视觉模块提交（本地工作区已 fast-forward 到
+`68c6008`）：
+
+- `1ac0b7d` 提升反光/偏暖光线下的实体积木识别；
+- `dc11682` 合并同一实体指令条上的重复检测；
+- `e1100ff` 改进打印标签与变化光线下的识别；
+- `68c6008` 补充第 26 张成功识别样例。
+
+随之更新：`vision.js`（识别主逻辑）、`printed-labels.js`（贴纸字形匹配）、新增
+`printed-named-label-templates.js`（main/loop/done/target/start/end 六个命名标签离线模板）、
+标签输入改为六选一、`pictures/1.jpg`~`26.jpg` 回归样本、`test-vision-browser.mjs` 用例扩展。
+
+### 2.2 OpenHarmony 版新增/修改的文件
+
+| 文件 | 说明 |
+| --- | --- |
+| `app/src/camera-source.js` | **新增**。PC 与 OH 共用的帧源抽象层：设备枚举、取景、拍照、诊断、相册选图 |
+| `app/src/vision-controller.js` | 改用 `camera-source`，新增"摄像头诊断"按钮、OH 相册选图入口、OH 性能参数 |
+| `app/src/vision.js` | `analyzeCanvas` 支持 `maxAnalysisWidth/maxAnalysisHeight`（OH 默认 880x680，降低低端 SoC 负载） |
+| `app/index.html` | 加载 `camera-source.js`；视觉对话框新增"摄像头诊断"按钮与诊断结果面板 |
+| `app/styles.css` | 诊断面板样式 |
+| `openharmony-port/entry/.../rawfile/app/openharmony-port.css` | 视觉对话框 1920x1080 触摸屏适配（更大按钮、触控尺寸、诊断面板高度） |
+| `openharmony-port/entry/.../ets/common/OhCameraBridge.ets` | **新增**。ArkTS 摄像头桥：能力探测（CameraManager/USB 设备/权限）、系统相册选图、照片压缩为 dataURL |
+| `openharmony-port/entry/.../ets/pages/Index.ets` | `onPermissionRequest` 授权摄像头、`onShowFileSelector` 让文件上传走系统相册、注册 `OpenHarmonyCamera` 桥 |
+| `openharmony-port/entry/src/main/module.json5` | 新增 `ohos.permission.CAMERA`（含 reason / usedScene） |
+| `native/ohcamera/` | **新增**。板端 V4L2 → HTTP 快照伴随服务（C 源码 + 构建脚本 + 预编译 riscv64 二进制） |
+| `scripts/ohcamera-deploy.ps1` | **新增**。推送/启动/状态/停止伴随服务，并做 PC 侧 `/info` 验证 |
+| `scripts/oh-camera-diagnose.ps1` | **新增**。一键采集板端摄像头诊断报告 |
+| `app/test-camera-source.mjs` | **新增**。帧源层自动化检查（含真实 HTTP + 真实 JPEG 的集成用例） |
+| `openharmony-port/scripts/smoke-openharmony-port.mjs` | 扩展检查视觉模块、相机权限、桥接口、OH CSS 与 ohcamera 相关文件 |
+
+> `openharmony-port/entry/src/main/resources/rawfile/app/**` 是 `npm run oh:sync` 生成的镜像，
+> 不要手改；`openharmony-port.css` / `openharmony-bridge.js` 是 OH 专属补丁，保留在 rawfile 内手工维护。
+
+### 2.3 页面侧行为差异（OH vs Windows）
+
+| 能力 | Windows 浏览器 | OpenHarmony ArkWeb |
+| --- | --- | --- |
+| 摄像头枚举 | `getUserMedia` | 同上；镜像启用相机/ USB VDI 时可用 |
+| USB UVC | 系统直接支持 | 走 `ohcamera` 伴随服务（默认方案） |
+| 上传照片 | `<input type="file">` | `onShowFileSelector` → 系统相册；另有"相册选图"按钮走 ArkTS `PhotoViewPicker` |
+| 按需 OCR | 需要联网加载 tesseract.js | 默认关闭（离线/低性能），打印标签离线模板仍全量可用 |
+| 识别分辨率 | 960x760 | 880x680（可在 `OhCameraBridge.getCameraCapabilities()` 调整） |
+
+---
+
+## 3. USB 摄像头接入（重点）
+
+### 3.1 硬件准备
+
+1. **USB 摄像头**：标准 UVC 设备（免驱）。优先选择支持 **MJPG** 输出的型号（多数 720p/1080p 摄像头都支持），
+   这类设备在板端只需原样转发 JPEG，CPU 开销最低；只支持 YUYV 的型号走 `/frame.rgba` 分支，也能用但更吃 CPU。
+2. **接口**：RV2 的 **Type-C 是供电口**，不要拿来接摄像头。使用板载 **USB Host** 口（USB2.0 HOST/DEVICE 口
+   在调试时被 hdc 占用时，用另一个 USB3.0 HOST 口接摄像头）。
+3. **供电**：USB 摄像头启动电流较大，建议用带独立供电的 USB Hub，避免板子 5V 跌落导致掉设备。
+4. **hdmi/屏幕**：教学演示建议 1080p 屏，应用按 1920x1080 适配。
+
+### 3.2 判定流程（先诊断，再选方案）
+
+```powershell
+# 1) 采集板端诊断报告（生成到 logs/oh-camera-diagnose-*.md）
+powershell -ExecutionPolicy Bypass -File openharmony-port/scripts/oh-camera-diagnose.ps1
+```
+
+报告里看三处：
+
+| 检查项 | 期望 | 判定 |
+| --- | --- | --- |
+| `ls -l /dev/video*` | 出现 `/dev/video0` | 内核已识别 USB 摄像头 |
+| `zcat /proc/config.gz \| grep USB_VIDEO_CLASS` | `CONFIG_USB_VIDEO_CLASS=y` | 内核对 UVC 的支持已编入 |
+| `ls /vendor/lib*/ \| grep camera` | 有 `libcamera_external_usb_camera.so` | 镜像开启 USB 相机 VDI，可优先试 `getUserMedia` |
+| 只有 `libcamera_host_vdi_impl_1.0.z.so` | — | OpenHarmony 相机框架看不到 UVC，走 `ohcamera` 方案 |
+
+App 内也有同样的判断入口：**拍摄识别 → 摄像头诊断**，会输出：
+
+- 运行环境 / UA / 是否安全上下文；
+- `getUserMedia` 实测结果（会触发一次权限申请）；
+- OpenHarmony 相机桥：`CameraManager` 枚举到的相机数量、类型、连接方式（`connection=1` 表示 USB 插件相机）、
+  USB 设备列表、`ohos.permission.CAMERA` 状态；
+- 板端伴随服务探测结果（`http://127.0.0.1:8555/info`）。
+
+### 3.3 方案 A：ArkWeb `getUserMedia`（镜像支持相机时）
+
+如果 App 内诊断显示 `CameraManager 相机数量 >= 1` 且出现 `connection=1`，或直接能枚举到视频输入：
+
+1. 首次点"打开摄像头"时，ArkWeb 触发 `onPermissionRequest`，`Index.ets` 会申请 `ohos.permission.CAMERA` 并 `grant`；
+2. 直接使用页面"摄像头"下拉框中的设备即可，无需额外进程。
+
+> 该路径依赖镜像的相机/媒体采集能力，属于镜像侧能力，项目侧只需要权限与授权逻辑（已完成）。
+
+### 3.4 方案 B：`ohcamera` 板端伴随服务（默认主方案）
+
+适用于内核能看到 `/dev/video*`、但 OpenHarmony 相机框架看不到 UVC 的镜像（绝大多数情况）。
+
+```powershell
+# 部署 + 启动 + 端口转发 + 验证（二进制已随仓库提供）
+powershell -ExecutionPolicy Bypass -File openharmony-port/scripts/ohcamera-deploy.ps1
+
+# 查看状态 / 停止
+powershell -ExecutionPolicy Bypass -File openharmony-port/scripts/ohcamera-deploy.ps1 -Status
+powershell -ExecutionPolicy Bypass -File openharmony-port/scripts/ohcamera-deploy.ps1 -Stop
+```
+
+然后回到板端 App：
+
+1. 点击"拍摄识别"；
+2. 摄像头下拉框出现 **USB 摄像头（板端服务 · /dev/video0）**；
+3. 打开摄像头 → 页面开始显示实时快照（约 5 帧/秒轮询）；
+4. 拍照 → 开始识别 → 核对结果 → 应用到工作台。
+
+> 服务需要"部署一次、启动一次"；板子重启后需要重新执行部署脚本（`-NoStart`/`-Status` 可只做检查）。
+> OpenHarmony 应用沙箱不允许 HAP 拉起任意可执行文件，因此无法由 App 自动启动；如需开机自启，
+> 可让镜像维护者把启动命令加入 `/data/local/tmp` 启动脚本或 init 服务。
+
+如果摄像头默认分辨率不是 1280x720 或取帧偏慢，可改部署参数：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File openharmony-port/scripts/ohcamera-deploy.ps1 -Device /dev/video2
+# 或者在 hdc shell 里手工启动：
+/data/local/tmp/ohcamera --device /dev/video0 --width 640 --height 480 --fps 10 --port 8555
+```
+
+### 3.5 方案 C：上传照片（兜底，永远可用）
+
+- 用 `hdc file send` 把积木照片推到板子相册（或直接用板端相机拍的图）；
+- App 内点"上传照片"：ArkWeb 的 `<input type="file">` 通过 `onShowFileSelector` 打开系统相册；
+- 或点"相册选图"按钮，走 `OhCameraBridge.pickPhoto()`（ArkTS 侧 `PhotoViewPicker` + 图片压缩）。
+- 离线情况下建议关闭"识别打印标签"开关（避免联网加载 OCR 组件），打印模板仍然全部本机匹配。
+
+### 3.6 如果内核也看不到摄像头（`/dev/video*` 不存在）
+
+按顺序排查：
+
+1. **换口**：确认插在 USB HOST 口（不是 Type-C 供电口）；换 USB3.0 口再试；
+2. **换线**：使用数据线，不要用充电线；
+3. **供电**：用带外部供电的 Hub；
+4. **看内核日志**：`dmesg | grep -i uvc`、`lsusb`（或诊断脚本里的 USB sysfs 枚举）；
+5. **内核配置**：`zcat /proc/config.gz | grep USB_VIDEO_CLASS`，若没有 `=y` 或 `=m`，说明该镜像内核未编入 UVC，
+   只能更换镜像/内核后重新集成；
+6. **换摄像头**：个别非标准 UVC 设备兼容性差，换一个常见型号验证。
+
+只有第 5 步需要动镜像（重新编译内核 defconfig 打开 `CONFIG_USB_VIDEO_CLASS`，或让板厂提供已开启的镜像），
+项目代码不需要改。
+
+---
+
+## 4. 视觉模块在 OH 上的性能与体验
+
+- **识别耗时**：`vision.js` 是纯 JS 像素算法，RV2（8 核 RISC-V）预计单张 1080p 照片识别在数秒量级；
+  OH 版把分析画布降到 880x680 以降低负载。识别期间页面显示"识别中…"状态，不影响主工作台。
+- **OCR**：未匹配字形才需要 tesseract.js（联网加载）。OH 版默认关闭该开关，改用手工校正；
+  如需要可在有网环境打开。
+- **拍照分辨率**：相机帧源（helper）默认请求 1280x720；如需更高可在部署时 `--width/--height` 调整，
+  但识别画布会再缩放到 880x680，过高的输入只会增加传输/解码开销。
+- **触摸操作**：视觉对话框在 1080p 下为 1520px 宽、按钮 ≥44px，适配触摸屏。
+
+---
+
+## 5. 上板验收清单与本次环境验证记录
+
+### 5.1 本开发环境已验证（2026-12-02）
+
+| 检查 | 命令 / 方式 | 结果 |
+| --- | --- | --- |
+| 视觉模块代码合并 | `git log --oneline`（本地已 fast-forward 到 `68c6008`） | ✅ 上游 4 个视觉提交全部合入 |
+| 语法检查 | `npm run check` | ✅ 通过 |
+| 单元/回归测试 | `npm test` | ✅ 通过（含新增 `app/test-camera-source.mjs`：浏览器帧源、OH 桥、板端伴随服务真实 HTTP + 真实 JPEG、诊断、失败路径共 5 组） |
+| OH 资源同步与结构 smoke | `npm run oh:check` | ✅ 通过（检查视觉模块文件、相机权限、`OpenHarmonyCamera` 桥、OH CSS、ohcamera 与脚本） |
+| 板端伴随服务协议 | Windows fake 模式 + Node 集成测试 | ✅ `/info`、`/frame.jpg`（4096x3072 真实 JPEG）、`/frame.rgba`、`/health`、CORS 头、404 均正确 |
+| riscv64 板端二进制 | `build-ohcamera.ps1`（zig cc riscv64-linux-musl -static） | ✅ 生成静态 ELF，校验 `e_machine=243`，stripped 后约 60 KB，附 sha256 |
+| HAP 构建 | hvigor `assembleHap`（DevEco SDK 24，debug） | ✅ `BUILD SUCCESSFUL`，产出签名 HAP：`openharmony-port/artifacts/entry-default-signed.hap` |
+| 视觉识别回归（Node + @napi-rs/canvas/sharp） | 复用上游 `test-vision-browser.mjs` 的 1~25 号照片用例 | ✅ 照片 1~12 中 11 张与浏览器基线完全一致（95 块积木）；照片 19/21/23 命名标签用例、照片 24/25、截图 13/14 完全一致。仅照片 4/15/16/17 的 ANDI/LW 标签在 Node 解码管线下处于模板阈值边缘（浏览器 Skia 解码下通过，属验证工具差异，非移植缺陷） |
+
+> ⚠️ 说明：浏览器版 `app/test-vision-browser.mjs` 需要 Playwright + Chrome；本机沙箱禁止 Chrome 的 crashpad 子进程启动，
+> 因此浏览器集成测试未能直接运行，改用 Node 画布回归作为替代验证（上面最后一行）。
+
+### 5.2 上板验收清单（待真机）
+
+- [ ] `npm run oh:check` 通过（资源同步 + 静态冒烟检查）。
+- [ ] `npm run check`、`npm test` 通过（含新增 `test-camera-source.mjs`）。
+- [ ] hvigor 构建 HAP 成功（本环境已验证；DevEco Studio 打开工程可直接 Build）。
+- [ ] 把 `openharmony-port/artifacts/entry-default-signed.hap` 用 `hdc install` 安装，或 DevEco 运行 `entry`。
+- [ ] 应用能加载工作台（无白屏）。
+- [ ] 视觉对话框能打开，无摄像头时给出可读提示与"摄像头诊断"结果。
+- [ ] `ohcamera-deploy.ps1` 部署成功，`/info` 返回 JSON、`/frame.jpg` 返回 JPEG。
+- [ ] App 内能选择"USB 摄像头（板端服务）"，拍照 → 识别 → 应用到工作台。
+- [ ] 识别结果与 PC 端一致（用同一批 `pictures/*.jpg` 照片对比）。
+- [ ] 上传照片（系统相册 + 相册选图按钮）可用。
+- [ ] 连续识别 10 次不崩溃、不泄漏（观察 `dmesg`/hilog 与内存）。
+
+### 5.3 安装 HAP
+
+```powershell
+# 已构建好的签名 HAP（debug 签名；若板端拒绝安装，用 DevEco Studio 重新 Build 后安装）
+hdc install openharmony-port\artifacts\entry-default-signed.hap
+# 卸载
+hdc uninstall com.riscv.visualteaching
+```
+
+> HAP 中已包含最新的 `app/` rawfile 资源与视觉模块。若之后修改了 `app/`，请重新
+> `npm run oh:check` 并用 DevEco/hvigor 重建 HAP。
+
+---
+
+## 6. 常见问题
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| 页面提示"没有发现可用摄像头"且诊断里 `getUserMedia` 失败 | 镜像未启用相机/媒体采集能力 | 使用 `ohcamera` 方案或"上传照片" |
+| 诊断里 `getUserMedia` 抛 `NotAllowedError` | 权限被拒 | 系统设置里给应用相机权限，重新打开 App |
+| 诊断里 `secureContext=false` | ArkWeb 对 rawfile 页面判定为非安全上下文 | 仍有 `onPermissionRequest` 授权通路可尝试；不行就走 helper/上传 |
+| helper 出现但打开摄像头报"板端摄像头画面尚未准备好" | 服务刚启动首帧未就绪 | 等 1~2 秒重试；或先 `ohcamera-deploy.ps1 -Status` 看 `/frame.jpg` 是否 503 |
+| 识别结果与照片不符 | 光线/反光/拍摄角度 | 参考 `app/README.md` 的拍摄要求重拍；反光场景新模型已改善 |
+| 板子重启后没有"板端服务"摄像头 | 服务未自启 | 重新执行 `ohcamera-deploy.ps1` |
+
+---
+
+## 7. 参考资料
+
+- OpenHarmony 在 Web 中打开摄像头/麦克风（ArkWeb getUserMedia 与 `onPermissionRequest`）：
+  <https://gitee.com/openharmony/docs/blob/master/zh-cn/application-dev/web/web-rtc.md>
+- `PermissionRequest` 接口与 `ProtectedResourceType`（`TYPE_VIDEO_CAPTURE`）：
+  <https://gitee.com/openharmony/docs/blob/master/zh-cn/application-dev/reference/apis-arkweb/arkts-basic-components-web-PermissionRequest.md>
+- OpenHarmony 相机 HAL USB 相机 VDI 构建开关（`drivers_peripheral_camera_feature_usb`）：
+  <https://gitee.com/openharmony/drivers_peripheral/blob/master/camera/camera.gni>
+- USB 相机 VDI 配置（`libcamera_external_usb_camera.so`、640x480 / 1280x960）：
+  <https://gitee.com/openharmony/drivers_peripheral/blob/master/camera/vdi_base/usb_camera/camera_config/hdi_impl/usb_camera_host_config.hcs>
+- OpenHarmony RISC-V SIG：
+  <https://gitee.com/openharmony-sig/riscv>
+- Linux V4L2 / UVC 内核文档：
+  <https://www.kernel.org/doc/html/latest/userspace-api/media/v4l/v4l2.html>

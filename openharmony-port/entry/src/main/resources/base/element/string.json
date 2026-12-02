@@ -11,6 +11,10 @@
     {
       "name": "entryability_desc",
       "value": "ArkWeb承载的RISC-V教学应用"
+    },
+    {
+      "name": "camera_reason",
+      "value": "用于拍摄实体积木照片并识别为RISC-V指令程序"
     }
   ]
 }
