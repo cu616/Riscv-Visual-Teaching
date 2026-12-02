@@ -219,18 +219,16 @@
   }
 
   function updateRuntimeProof() {
-    const platformText = runtime.isOpenHarmony
-      ? `${runtime.platform} / ${runtime.shell} / 香橙派 RV2`
-      : `${runtime.platform} / ${runtime.shell} / Windows 或浏览器`;
+    const platformText = "OpenHarmony / ArkWeb / 香橙派 RV2";
     const x1 = Number(app.state?.registers?.x1 || 0);
     if (dom.runtimeState) {
-      dom.runtimeState.textContent = `${runtime.isOpenHarmony ? "OH · RV2" : "Web"} · 模拟执行`;
+      dom.runtimeState.textContent = "OH · RV2";
       dom.runtimeState.classList.remove("led-on", "led-off");
       const detail = [
         `运行平台：${platformText}`,
         "执行模式：RISC-V 教学模拟器，用于解释指令语义，不直接改写 CPU 真实寄存器。",
         `外设反馈映射：虚拟 LED 由 x1=${x1} 映射，x1 非 0 时点亮。`,
-        "GPIO 区展示的是模拟硬件反馈，后续可把同一状态映射到 GPIO 或软总线对端 LED 设备。"
+        "GPIO / 软总线反馈区展示的是模拟硬件反馈，后续可把同一状态映射到 GPIO 或软总线对端 LED 设备。"
       ].join("\n");
       dom.runtimeState.title = detail;
       if (dom.runtimeDetailText) dom.runtimeDetailText.textContent = detail;

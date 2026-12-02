@@ -43,11 +43,55 @@ function Find-BrowserAppHost {
   return $null
 }
 
+function Find-NodeToolchain {
+  $npmCommand = Get-Command "npm.cmd" -ErrorAction SilentlyContinue
+  if ($npmCommand) {
+    return @{
+      Npm = $npmCommand.Source
+      NodeDir = Split-Path -Parent $npmCommand.Source
+    }
+  }
+
+  $candidates = @(
+    "$env:ProgramFiles\nodejs\npm.cmd",
+    "${env:ProgramFiles(x86)}\nodejs\npm.cmd",
+    "$env:APPDATA\npm\npm.cmd",
+    "D:\Program Files\Huawei\DevEco Studio\tools\node\npm.cmd",
+    "D:\Program Files\Huawei\DevEco Studio\tools\node\node_modules\npm\bin\npm.cmd"
+  )
+
+  foreach ($candidate in $candidates) {
+    if ($candidate -and (Test-Path $candidate)) {
+      $nodeDir = Split-Path -Parent $candidate
+      if ($nodeDir -like "*\node_modules\npm\bin") {
+        $nodeDir = Resolve-Path (Join-Path $nodeDir "..\..\..")
+      }
+      return @{
+        Npm = $candidate
+        NodeDir = $nodeDir
+      }
+    }
+  }
+
+  return $null
+}
+
 Write-LaunchLog "Launcher started from $root"
 
 if (-not (Test-AppServer)) {
   Write-LaunchLog "Server is not responding. Starting npm.cmd start."
-  Start-Process -FilePath "npm.cmd" -ArgumentList "start" -WorkingDirectory $root -WindowStyle Minimized
+  $nodeToolchain = Find-NodeToolchain
+  if (-not $nodeToolchain) {
+    Write-LaunchLog "Node/npm toolchain was not found."
+    throw "Node/npm was not found. Install Node.js or keep DevEco Studio's bundled Node available."
+  }
+
+  if ($nodeToolchain.NodeDir -and (Test-Path $nodeToolchain.NodeDir)) {
+    $env:Path = "$($nodeToolchain.NodeDir);$env:Path"
+  }
+
+  Write-LaunchLog "Starting app server with $($nodeToolchain.Npm)"
+  Start-Process -FilePath $nodeToolchain.Npm -ArgumentList "start" -WorkingDirectory $root -WindowStyle Minimized
 
   $ready = $false
   for ($i = 0; $i -lt 20; $i += 1) {

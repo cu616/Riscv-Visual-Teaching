@@ -2335,7 +2335,7 @@ body.assist-panel-open .assist-panel {
   overflow-y: auto;
   overscroll-behavior: contain;
   touch-action: pan-y;
-  padding: 0 2px 72px 0;
+  padding: 0 2px 144px 0;
   scrollbar-gutter: stable;
   -webkit-overflow-scrolling: touch;
 }
