@@ -304,3 +304,20 @@ npm run oh:camera:deploy                          # 部署并启动板端 USB �
 npm run oh:camera:diagnose                         # 采集摄像头诊断报告到 logs/
 hdc shell aa start -a EntryAbility -b com.riscv.visualteaching --ps riscvSelfTest 1
 ```
+
+### 端到端闭环验证（USB 摄像头 → 板端识别 → 导入指令编辑区）
+
+1. 视觉对话框选择“USB 摄像头（板端服务 · /dev/video20）”，预览、拍照正常；
+2. 点击“开始识别”，板端离线打印标签模板匹配约 5 秒完成；
+3. 识别结果：检测到 4 块积木，重建 1 条指令 `SUB x25, x29, x20`，无警告，应用按钮可用；
+4. 点击“应用到指令编辑区”，工作台出现 SUB 指令积木（下挂 x25 / x29 / x20 三个寄存器积木）。
+
+| 摄像头取景 | 识别结果 | 导入后的指令编辑区 |
+| --- | --- | --- |
+| ![摄像头取景](images/vision-camera-frame.png) | ![识别结果](images/vision-recognition-result.png) | ![导入后的指令编辑区](images/vision-applied-workspace.png) |
+
+取证过程中发现并修复的板端问题：`captureInto()` 已经把照片写入 `sourceCanvas` 之后，
+控制器又调用 `setSourceSize()` 重新赋值 `sourceCanvas.width/height`。按 Canvas 规范，
+重新赋值尺寸会清空画布内容，于是板端出现“拍照后预览全黑、识别 0 块积木”的现象。
+现在拍照后只重置识别结果状态、不再重设画布尺寸，并保留 `[vision-canvas]` 像素统计日志
+（`capture` / `analyze-before` / `analyze-after` 的 avg/min/max 与识别块数）用于后续回归。

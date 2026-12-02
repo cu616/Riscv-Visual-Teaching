@@ -183,7 +183,10 @@ if (!indexPage.includes("runAcceptanceSelfTestIfRequested") || !indexPage.includ
 if (!appIndex.includes("./src/camera-source.js")) {
   throw new Error("app/index.html must load ./src/camera-source.js before the vision controller.");
 }
-if (appIndex.indexOf("camera-source.js") > appIndex.indexOf("vision-controller.js")) {
+const visionController = await readFile(join(appRoot, "src", "vision-controller.js"), "utf8");
+if (!visionController.includes("resetAnalysisResult") || !visionController.includes("[vision-canvas]")) {
+  throw new Error("vision-controller must keep the capture ordering fix (resetAnalysisResult) and canvas diagnostics.");
+}if (appIndex.indexOf("camera-source.js") > appIndex.indexOf("vision-controller.js")) {
   throw new Error("camera-source.js must be loaded before vision-controller.js.");
 }
 if (!openHarmonyCss.includes(".vision-dialog") || !openHarmonyCss.includes(".vision-media-stage")) {

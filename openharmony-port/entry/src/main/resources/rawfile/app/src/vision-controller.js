@@ -183,7 +183,11 @@
     }
     try {
       const captured = await cameraApi.captureInto(session.sourceCanvas);
-      setSourceSize(captured.width, captured.height);
+      // 注意：不能在这里再设置 session.sourceCanvas.width/height。
+      // 按 Canvas 规范重新赋值 width/height 会清空画布内容，刚拍到的像素会被抹掉
+      //（板端表现为预览和识别都变成黑图）。只重置识别结果状态。
+      resetAnalysisResult();
+      logCanvasStats("capture", session.sourceCanvas);
       showSourcePreview();
       setStatus("照片已获取。可以开始识别，或重新取景再拍一次。");
     } catch (error) {
@@ -244,11 +248,46 @@
   function setSourceSize(width, height) {
     session.sourceCanvas.width = width;
     session.sourceCanvas.height = height;
+    resetAnalysisResult();
+  }
+
+  function resetAnalysisResult() {
     session.result = null;
     session.drafts = [];
     dom.apply.disabled = true;
     dom.warnings.hidden = true;
     dom.resultList.innerHTML = '<div class="vision-result-empty">照片已准备好，点击“开始识别”。</div>';
+  }
+
+  /* 板端排查用：打印画布像素统计，确认拍照/识别阶段画布不是黑的。 */
+  function logCanvasStats(label, canvas) {
+    if (!cameraApi?.isOpenHarmony?.()) return;
+    try {
+      if (!canvas?.width || !canvas?.height) {
+        console.log(`[vision-canvas] ${label} empty ${canvas?.width || 0}x${canvas?.height || 0}`);
+        return;
+      }
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      const sampleStep = Math.max(1, Math.floor(Math.min(canvas.width, canvas.height) / 40));
+      let sum = 0;
+      let count = 0;
+      let min = 255;
+      let max = 0;
+      for (let y = 0; y < canvas.height; y += sampleStep) {
+        for (let x = 0; x < canvas.width; x += sampleStep) {
+          const pixel = context.getImageData(x, y, 1, 1).data;
+          const value = (pixel[0] + pixel[1] + pixel[2]) / 3;
+          sum += value;
+          count += 1;
+          if (value < min) min = value;
+          if (value > max) max = value;
+        }
+      }
+      const avg = count ? Math.round(sum / count) : 0;
+      console.log(`[vision-canvas] ${label} ${canvas.width}x${canvas.height} avg=${avg} min=${Math.round(min)} max=${Math.round(max)}`);
+    } catch (error) {
+      console.log(`[vision-canvas] ${label} stats failed: ${error}`);
+    }
   }
 
   function showSourcePreview() {
@@ -274,6 +313,7 @@
     dom.resultList.innerHTML = '<div class="vision-result-empty"><span class="vision-spinner"></span>正在分析积木结构…</div>';
     try {
       const cameraConfig = cameraApi?.getConfig?.() || {};
+      logCanvasStats("analyze-before", session.sourceCanvas);
       const result = await vision.analyzeCanvas(session.sourceCanvas, {
         runOcr: dom.ocrToggle.checked,
         instructionDefinitions: bridge.instructionDefinitions,
@@ -281,6 +321,10 @@
         maxAnalysisHeight: cameraConfig.analysisMaxHeight,
         onProgress: (message) => setStatus(message)
       });
+      logCanvasStats("analyze-after", session.sourceCanvas);
+      if (cameraApi?.isOpenHarmony?.()) {
+        console.log(`[vision-canvas] analyze result blocks=${result.detections.length} drafts=${result.drafts.length} warnings=${JSON.stringify(result.warnings)}`);
+      }
       session.result = result;
       session.drafts = result.drafts;
       drawResultPreview();
