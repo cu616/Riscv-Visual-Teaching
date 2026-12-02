@@ -4,6 +4,7 @@ import common from '@ohos.app.ability.common';
 import { BusinessError } from '@ohos.base';
 import photoAccessHelper from '@ohos.file.photoAccessHelper';
 import OhCameraBridge from '../common/OhCameraBridge';
+import TestFlags from '../common/TestFlags';
 
 const DOMAIN = 0x0001;
 const TAG = 'RiscVTeaching';
@@ -98,6 +99,21 @@ struct Index {
       });
   }
 
+  /* 板端验收自检：aa start ... --ps riscvSelfTest 1 时，页面加载后自动用随包
+   * 样例照片跑一遍视觉识别管线，把耗时与识别结果打印到 hilog。 */
+  private runAcceptanceSelfTestIfRequested(): void {
+    if (!TestFlags.riscvSelfTest) return;
+    TestFlags.reset();
+    hilog.info(DOMAIN, TAG, 'running vision acceptance self test');
+    this.controller.runJavaScript('window.RiscVVisionSelfTest ? window.RiscVVisionSelfTest() : "self-test-missing"')
+      .then((value: string) => {
+        hilog.info(DOMAIN, TAG, `vision self test script finished: ${value}`);
+      })
+      .catch((error: BusinessError) => {
+        hilog.error(DOMAIN, TAG, `vision self test failed: ${JSON.stringify(error)}`);
+      });
+  }
+
   build() {
     Column() {
       Web({
@@ -117,6 +133,10 @@ struct Index {
         .onConsole((event: OnConsoleEvent) => {
           hilog.info(DOMAIN, TAG, `console: ${event.message.getMessage()}`);
           return false;
+        })
+        .onPageEnd((event: OnPageEndEvent) => {
+          hilog.info(DOMAIN, TAG, `page end: ${event.url}`);
+          this.runAcceptanceSelfTestIfRequested();
         })
         .javaScriptProxy({
           object: this.bridge,

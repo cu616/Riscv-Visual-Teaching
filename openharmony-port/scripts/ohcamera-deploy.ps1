@@ -21,7 +21,7 @@ param(
   [string]$Target = "",
   [string]$BinaryPath = "",
   [string]$RemotePath = "/data/local/tmp/ohcamera",
-  [string]$Device = "/dev/video0",
+  [string]$Device = "auto",
   [int]$Port = 8555,
   [switch]$Status,
   [switch]$Stop,
@@ -53,11 +53,11 @@ function Find-Hdc {
 function Find-HdcTarget($hdc) {
   if ($Target) { return $Target }
   $output = & $hdc list targets 2>&1 | Out-String
-  $lines = $output -split "`r?`n" | Where-Object { $_.Trim() -and $_.Trim() -ne "[Empty]" }
-  if (-not $lines -or $lines.Count -eq 0) {
+  $lines = @($output -split "`r?`n" | Where-Object { $_.Trim() -and $_.Trim() -ne "[Empty]" })
+  if ($lines.Count -eq 0) {
     throw "No OpenHarmony device found. Check: USB2.0 HOST/DEVICE port on RV2 (not Type-C power), hdc kill; hdc start -r; hdc list targets"
   }
-  return $lines[0].Trim()
+  return [string]$lines[0].Trim()
 }
 
 function Invoke-HdcShell($hdc, $target, $command) {
@@ -72,20 +72,23 @@ function Test-HelperRunning($hdc, $target) {
   return ""
 }
 
+function Stop-Helper($hdc, $target) {
+  for ($attempt = 0; $attempt -lt 5; $attempt += 1) {
+    $pids = Test-HelperRunning $hdc $target
+    if (-not $pids) { return }
+    Invoke-HdcShell $hdc $target "kill -9 $pids" | Out-Null
+    Start-Sleep -Milliseconds 300
+  }
+}
+
 $hdc = Find-Hdc
 $target = Find-HdcTarget $hdc
 Write-Host "device: $target"
 
 if ($Stop) {
   Write-Host "stopping ohcamera..."
-  Invoke-HdcShell $hdc $target "killall ohcamera" | Out-Null
-  Start-Sleep -Milliseconds 400
+  Stop-Helper $hdc $target
   $running = Test-HelperRunning $hdc $target
-  if ($running) {
-    Invoke-HdcShell $hdc $target "pkill ohcamera" | Out-Null
-    Start-Sleep -Milliseconds 400
-    $running = Test-HelperRunning $hdc $target
-  }
   if ($running) { Write-Host "ohcamera still running (pid $running)" } else { Write-Host "ohcamera stopped" }
   return
 }
@@ -108,14 +111,18 @@ if (-not (Test-Path $BinaryPath)) {
 }
 Write-Host "binary: $BinaryPath ($((Get-Item $BinaryPath).Length) bytes)"
 
-# 1) push binary
+# 1) stop the running helper first: /data/local/tmp/ohcamera is busy while it runs
+#    and `hdc file send` would fail with "text file is busy".
+Stop-Helper $hdc $target
+
+# 2) push binary
 & $hdc -t $target file send $BinaryPath $RemotePath
 if ($LASTEXITCODE -ne 0) { throw "hdc file send failed" }
 Invoke-HdcShell $hdc $target "chmod +x $RemotePath" | Out-Null
 $version = Invoke-HdcShell $hdc $target "$RemotePath --version"
 Write-Host "remote version: $version"
 
-# 2) kernel-side V4L2 device listing (independent from the OpenHarmony camera stack)
+# 3) kernel-side V4L2 device listing (independent from the OpenHarmony camera stack)
 Write-Host "--- remote V4L2 devices ---"
 Invoke-HdcShell $hdc $target "$RemotePath --list-devices"
 
@@ -124,16 +131,16 @@ if ($NoStart) {
   return
 }
 
-# 3) restart the service in the background
-Invoke-HdcShell $hdc $target "killall ohcamera" | Out-Null
-Start-Sleep -Milliseconds 400
-$startCommand = "nohup $RemotePath --device $Device --port $Port > /data/local/tmp/ohcamera.log 2>&1 &"
+# 4) start the service in the background
+$startArgs = "--port $Port"
+if ($Device) { $startArgs = "--device $Device $startArgs" }
+$startCommand = "nohup $RemotePath $startArgs > /data/local/tmp/ohcamera.log 2>&1 &"
 Invoke-HdcShell $hdc $target $startCommand | Out-Null
 Start-Sleep -Seconds 1
 $running = Test-HelperRunning $hdc $target
 if (-not $running) {
   # some minimal images have no nohup; retry with a plain background command
-  Invoke-HdcShell $hdc $target "$RemotePath --device $Device --port $Port > /data/local/tmp/ohcamera.log 2>&1 &" | Out-Null
+  Invoke-HdcShell $hdc $target "$RemotePath $startArgs > /data/local/tmp/ohcamera.log 2>&1 &" | Out-Null
   Start-Sleep -Seconds 1
   $running = Test-HelperRunning $hdc $target
 }
@@ -142,7 +149,7 @@ if ($running) {
 } else {
   Write-Host "ohcamera did not stay alive. Check the log:"
   Invoke-HdcShell $hdc $target "cat /data/local/tmp/ohcamera.log"
-  throw "ohcamera failed to start. See the log above and openharmony-port/docs (USB camera + vision port guide)."
+  throw "ohcamera failed to start. Run with -Device /dev/videoN (see the V4L2 list above) or open openharmony-port/docs (USB camera + vision port guide)."
 }
 
 # 4) forward the local port for a PC-side smoke test

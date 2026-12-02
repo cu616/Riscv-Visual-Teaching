@@ -61,6 +61,8 @@ const requiredFiles = [
   "src/printed-labels.js",
   "src/vision.js",
   "src/camera-source.js",
+  "src/self-test-sample.js",
+  "src/vision-selftest.js",
   "src/app.js",
   "src/vision-controller.js"
 ];
@@ -171,6 +173,12 @@ for (const marker of ["RiscVVisionCamera", "helper-frame", "browser-video", "127
   if (!cameraSource.includes(marker)) {
     throw new Error(`app/src/camera-source.js is missing marker: ${marker}`);
   }
+}
+if (!appIndex.includes("./src/vision-selftest.js")) {
+  throw new Error("app/index.html must load ./src/vision-selftest.js for the board acceptance self test.");
+}
+if (!indexPage.includes("runAcceptanceSelfTestIfRequested") || !indexPage.includes("riscvSelfTest")) {
+  throw new Error("Index.ets must wire the board acceptance self test (riscvSelfTest).");
 }
 if (!appIndex.includes("./src/camera-source.js")) {
   throw new Error("app/index.html must load ./src/camera-source.js before the vision controller.");

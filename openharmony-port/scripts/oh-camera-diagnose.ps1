@@ -113,11 +113,11 @@ function Find-Hdc {
 function Find-HdcTarget($hdc) {
   if ($Target) { return $Target }
   $output = & $hdc list targets 2>&1 | Out-String
-  $lines = $output -split "`r?`n" | Where-Object { $_.Trim() -and $_.Trim() -ne "[Empty]" }
-  if (-not $lines -or $lines.Count -eq 0) {
+  $lines = @($output -split "`r?`n" | Where-Object { $_.Trim() -and $_.Trim() -ne "[Empty]" })
+  if ($lines.Count -eq 0) {
     throw (Get-Label $null "console").noDevice
   }
-  return $lines[0].Trim()
+  return [string]$lines[0].Trim()
 }
 
 $hdc = Find-Hdc

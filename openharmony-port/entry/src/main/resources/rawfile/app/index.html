@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>RISC-V 指令集可视化教学软件</title>
-    <link rel="stylesheet" href="./styles.css?v=20261121-2" />
+    <link rel="stylesheet" href="./styles.css?v=a0536eaee5" />
     <link rel="stylesheet" href="./openharmony-port.css" />
   </head>
   <body>
@@ -411,18 +411,6 @@
                 <span>请打开摄像头拍照，或上传一张完整、清晰的积木程序照片。</span>
               </div>
             </div>
-            <details id="visionDiagnosticsPanel" class="vision-diagnostics" hidden>
-              <summary>摄像头诊断结果（可复制给开发同学）</summary>
-              <pre id="visionDiagnosticsText"></pre>
-            </details>
-            <div class="vision-analysis-controls">
-              <label class="vision-check-control">
-                <input id="visionOcrToggle" type="checkbox" checked />
-                识别打印标签
-              </label>
-              <button id="visionAnalyzeBtn" class="primary" type="button" disabled>开始识别</button>
-              <span class="vision-privacy-note">打印模板在本机匹配；未匹配标签按需加载补充 OCR。</span>
-            </div>
           </section>
 
           <section class="vision-result-panel">
@@ -439,8 +427,20 @@
                 </select>
               </label>
             </div>
+            <div class="vision-analysis-controls">
+              <label class="vision-check-control">
+                <input id="visionOcrToggle" type="checkbox" checked />
+                识别打印标签
+              </label>
+              <button id="visionAnalyzeBtn" class="primary" type="button" disabled>开始识别</button>
+              <span class="vision-privacy-note">打印模板在本机匹配；未匹配标签按需加载补充 OCR。</span>
+            </div>
             <div id="visionStatus" class="vision-status" role="status" aria-live="polite">等待照片。</div>
             <div id="visionWarnings" class="vision-warnings" hidden></div>
+            <details id="visionDiagnosticsPanel" class="vision-diagnostics" hidden>
+              <summary>摄像头诊断结果（可复制给开发同学）</summary>
+              <pre id="visionDiagnosticsText"></pre>
+            </details>
             <div id="visionResultList" class="vision-result-list">
               <div class="vision-result-empty">完成拍照后点击“开始识别”。</div>
             </div>
@@ -457,21 +457,23 @@
       </section>
     </div>
 
-    <script src="./src/instructions.js"></script>
-    <script src="./src/simulator.js"></script>
-    <script src="./src/datapath.js"></script>
-    <script src="./src/state-animation.js"></script>
-    <script src="./src/ui-utils.js"></script>
-    <script src="./src/case-format.js"></script>
-    <script src="./src/operand-model.js"></script>
-    <script src="./src/machine-state.js"></script>
-    <script src="./src/printed-label-templates.js?v=20260927"></script>
-    <script src="./src/printed-named-label-templates.js?v=20261122"></script>
-    <script src="./src/printed-labels.js?v=20261122-2"></script>
-    <script src="./src/vision.js?v=20261122-2"></script>
-    <script src="./src/camera-source.js?v=20261202"></script>
+    <script src="./src/instructions.js?v=8130b28f6d"></script>
+    <script src="./src/simulator.js?v=32ab13a05a"></script>
+    <script src="./src/datapath.js?v=bb4a618af7"></script>
+    <script src="./src/state-animation.js?v=dfca3f700a"></script>
+    <script src="./src/ui-utils.js?v=bde75e6930"></script>
+    <script src="./src/case-format.js?v=018b9c0b23"></script>
+    <script src="./src/operand-model.js?v=13c54f6080"></script>
+    <script src="./src/machine-state.js?v=a19e94a218"></script>
+    <script src="./src/printed-label-templates.js?v=f872fa6fa0"></script>
+    <script src="./src/printed-named-label-templates.js?v=a1e7a44655"></script>
+    <script src="./src/printed-labels.js?v=7fb2bffe83"></script>
+    <script src="./src/vision.js?v=ff25c1afdd"></script>
+    <script src="./src/camera-source.js?v=5dfaec8d84"></script>
+    <script src="./src/self-test-sample.js?v=7902c44042"></script>
+    <script src="./src/vision-selftest.js?v=e2fad197d6"></script>
     <script src="./openharmony-bridge.js"></script>
-    <script src="./src/app.js"></script>
-    <script src="./src/vision-controller.js?v=20261202"></script>
+    <script src="./src/app.js?v=c567660fd6"></script>
+    <script src="./src/vision-controller.js?v=b98ce4ef56"></script>
   </body>
 </html>

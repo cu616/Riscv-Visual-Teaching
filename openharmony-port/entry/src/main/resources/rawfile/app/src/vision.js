@@ -1391,8 +1391,11 @@
     const onProgress = options.onProgress || (() => {});
     onProgress("正在分析积木颜色和轮廓…");
     const analysis = createAnalysisCanvas(sourceCanvas, options.maxAnalysisWidth, options.maxAnalysisHeight);
+    onProgress(`正在读取照片像素…（${analysis.canvas.width}x${analysis.canvas.height}）`);
     const imageData = analysis.context.getImageData(0, 0, analysis.canvas.width, analysis.canvas.height);
+    onProgress("正在检测积木与贴纸色块…");
     let stickeredBlocks = detectStickeredBlocksFromImageData(imageData, imageData.width, imageData.height);
+    onProgress(`已检测到 ${stickeredBlocks.detections.length} 个候选积木，正在校正光线…`);
     const coolLight = coolLightGains(imageData, stickeredBlocks.detections);
     if (coolLight) {
       analysis.coolLight = coolLight;

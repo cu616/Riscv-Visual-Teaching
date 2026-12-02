@@ -274,3 +274,33 @@ hdc uninstall com.riscv.visualteaching
   <https://gitee.com/openharmony-sig/riscv>
 - Linux V4L2 / UVC 内核文档：
   <https://www.kernel.org/doc/html/latest/userspace-api/media/v4l/v4l2.html>
+
+## 真机验收结果（Orange Pi RV2 / OpenHarmony 5.0.0.71 / API 12）
+
+板卡 RTC 未校时，系统时间显示 2000-01-01；以下结论来自 hdc + uitest 真机操作与 hilog 日志。
+
+已验证：
+
+- HAP 安装与启动正常，1920x1080 全屏布局正确（debug 签名包）。
+- USB 摄像头：`/dev/video20`（uvcvideo，MJPG 1280x720@30fps）；`CameraManager` 中为 `lcam002`（connection=USB_PLUGIN）。
+- ArkWeb `getUserMedia` 成功（1080x720、1920x1080 两档），`enumerateDevices` 可枚举 `lcam001`/`lcam002`；相机权限弹窗使用应用内 `camera_reason` 文案。
+- 板端 helper 服务：`/info`、`/frame.jpg` 正常；App 内选择“USB 摄像头（板端服务 · /dev/video20）”可预览、拍照，状态显示“已连接板端 USB 摄像头”。
+- 视觉识别自检（`--ps riscvSelfTest 1`，内嵌 2400x2183 样例照片，13 块积木）：
+  - 图像解码约 100 ms，完整识别约 9.1 s（RISC-V 板端 CPU）。
+  - 识别结果与 PC 基线完全一致：`andi main x12,x29,24` / `lw loop x31,2,x0` / `jal x12,loop`，标签置信度 0.86–0.98，无警告。
+
+真机踩坑与已落实到代码的修复：
+
+- ArkWeb 会缓存 `resource://` 下的 CSS/JS，改文件不改 URL 时板子仍执行旧版本。`scripts/sync-rawfile.mjs` 现在按文件内容哈希自动重写 `?v=`，改样式/脚本后重新 `npm run oh:sync` 即可，勿再手工维护版本号。
+- `resource://` 页面直接加载图片会污染 canvas（`getImageData` 抛 SecurityError）。板端自检样例改为 data: URL 内嵌（`src/self-test-sample.js`）。
+- “识别打印标签”开关实际控制全部打印标签模板匹配（离线）；OH 端默认保持开启，否则识别结果只有积木类别、没有指令参数。
+- 视觉对话框在小屏上会把“开始识别”挤出可视区：识别控制区已移到右侧“核对识别结果”面板顶部，预览画布上限 640px 宽。
+- USB 相机偶发黑帧：重新拍照或重新打开摄像头即可；取景需正对积木、避免过斜角度与强反光。
+
+复现命令：
+
+```powershell
+npm run oh:camera:deploy                          # 部署并启动板端 USB 摄像头服务（含 fport 8555）
+npm run oh:camera:diagnose                         # 采集摄像头诊断报告到 logs/
+hdc shell aa start -a EntryAbility -b com.riscv.visualteaching --ps riscvSelfTest 1
+```

@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>RISC-V 指令集可视化教学软件</title>
-    <link rel="stylesheet" href="./styles.css?v=20261121-2" />
+    <link rel="stylesheet" href="./styles.css?v=a0536eaee5" />
     <link rel="stylesheet" href="../app/openharmony-port.css" />
   </head>
   <body>
@@ -411,18 +411,6 @@
                 <span>请打开摄像头拍照，或上传一张完整、清晰的积木程序照片。</span>
               </div>
             </div>
-            <details id="visionDiagnosticsPanel" class="vision-diagnostics" hidden>
-              <summary>摄像头诊断结果（可复制给开发同学）</summary>
-              <pre id="visionDiagnosticsText"></pre>
-            </details>
-            <div class="vision-analysis-controls">
-              <label class="vision-check-control">
-                <input id="visionOcrToggle" type="checkbox" checked />
-                识别打印标签
-              </label>
-              <button id="visionAnalyzeBtn" class="primary" type="button" disabled>开始识别</button>
-              <span class="vision-privacy-note">打印模板在本机匹配；未匹配标签按需加载补充 OCR。</span>
-            </div>
           </section>
 
           <section class="vision-result-panel">
@@ -439,8 +427,20 @@
                 </select>
               </label>
             </div>
+            <div class="vision-analysis-controls">
+              <label class="vision-check-control">
+                <input id="visionOcrToggle" type="checkbox" checked />
+                识别打印标签
+              </label>
+              <button id="visionAnalyzeBtn" class="primary" type="button" disabled>开始识别</button>
+              <span class="vision-privacy-note">打印模板在本机匹配；未匹配标签按需加载补充 OCR。</span>
+            </div>
             <div id="visionStatus" class="vision-status" role="status" aria-live="polite">等待照片。</div>
             <div id="visionWarnings" class="vision-warnings" hidden></div>
+            <details id="visionDiagnosticsPanel" class="vision-diagnostics" hidden>
+              <summary>摄像头诊断结果（可复制给开发同学）</summary>
+              <pre id="visionDiagnosticsText"></pre>
+            </details>
             <div id="visionResultList" class="vision-result-list">
               <div class="vision-result-empty">完成拍照后点击“开始识别”。</div>
             </div>
@@ -456,13 +456,5 @@
         </footer>
       </section>
     </div>
-
-    <script src="../app/src/instructions.js"></script>
-    <script src="../app/src/simulator.js"></script>
-    <script src="../app/src/datapath.js"></script>
-    <script src="../app/src/ui-utils.js"></script>
-    <script src="../app/src/case-format.js"></script>
-    <script src="../app/src/operand-model.js"></script>
-    <script src="../app/src/machine-state.js"></script>
   </body>
 </html>

@@ -145,6 +145,7 @@ typedef struct {
 #endif
 
 static volatile int g_running = 1;
+static int g_debug_verbose = 0;
 
 static void log_message(const char *message) {
   fprintf(stderr, "[ohcamera] %s\n", message);
@@ -163,7 +164,7 @@ static void print_usage(void) {
     "  ohcamera [options]\n"
     "\n"
     "Options:\n"
-    "  --device PATH            V4L2 device path (default /dev/video0)\n"
+    "  --device PATH            V4L2 device path (default auto: first usable uvcvideo capture node)\n"
     "  --port N                 HTTP port (default 8555)\n"
     "  --bind ADDR              listen address (default 127.0.0.1)\n"
     "  --bind-any               listen on 0.0.0.0 instead of 127.0.0.1\n"
@@ -305,14 +306,67 @@ static int yuyv_to_rgba(const unsigned char *yuyv, uint32_t width, uint32_t heig
   return 0;
 }
 
+/* 自动选择 V4L2 采集设备：优先 uvcvideo 驱动。
+ * 香橙派 RV2 的镜像会同时暴露 MIPI/ISP 节点（CCIC/spacemitisp），
+ * 这些节点没有 V4L2_CAP_VIDEO_CAPTURE，直接打开 /dev/video0 会失败。
+ * 注意：这里不做 VIDIOC_ENUM_FMT —— 部分 UVC 摄像头格式枚举非常慢
+ * （每个格式一次 USB 控制传输），只靠 QUERYCAP + driver 判断即可。 */
+static int pick_capture_device(char *output, size_t capacity) {
+  char path[64];
+  int index;
+  int best_index = -1;
+  int best_score = -1;
+  for (index = 0; index < OHCAM_MAX_DEVICES; index += 1) {
+    struct v4l2_capability capability;
+    int fd;
+    int score = 0;
+    snprintf(path, sizeof(path), "/dev/video%d", index);
+    fd = open(path, O_RDWR | O_NONBLOCK, 0);
+    if (fd < 0) continue;
+    if (g_debug_verbose) fprintf(stderr, "[detect] opened %s\n", path);
+    memset(&capability, 0, sizeof(capability));
+    if (ioctl(fd, VIDIOC_QUERYCAP, &capability) < 0 || !(capability.capabilities & V4L2_CAP_VIDEO_CAPTURE)) {
+      close(fd);
+      continue;
+    }
+    close(fd);
+    if (strcmp((const char *)capability.driver, "uvcvideo") == 0) score += 2;
+    score += 1;
+    if (g_debug_verbose) {
+      fprintf(stderr, "[detect] %s is a capture device (%s) score=%d\n", path, (const char *)capability.driver, score);
+    }
+    if (score > best_score) {
+      best_score = score;
+      best_index = index;
+    }
+  }
+  if (best_index < 0) return -1;
+  snprintf(output, capacity, "/dev/video%d", best_index);
+  if (g_debug_verbose) fprintf(stderr, "[detect] selected %s\n", output);
+  return 0;
+}
+
+static int resolve_device_path(const char *requested, char *output, size_t capacity) {
+  if (requested && *requested && strcmp(requested, "auto") != 0) {
+    snprintf(output, capacity, "%s", requested);
+    return 0;
+  }
+  return pick_capture_device(output, capacity);
+}
+
 static int camera_open_device(oh_camera_t *camera, const oh_config_t *config) {
   struct v4l2_capability capability;
   struct v4l2_format format_request;
   int fd;
   char message[320];
+  char device[128];
   memset(camera, 0, sizeof(*camera));
   camera->fd = -1;
-  snprintf(camera->device, sizeof(camera->device), "%s", config->device ? config->device : "/dev/video0");
+  if (resolve_device_path(config->device, device, sizeof(device)) != 0) {
+    log_message("auto device detection failed: no V4L2 capture device with output formats found.");
+    return -1;
+  }
+  snprintf(camera->device, sizeof(camera->device), "%s", device);
   fd = open(camera->device, O_RDWR | O_NONBLOCK, 0);
   if (fd < 0) {
     snprintf(message, sizeof(message),
@@ -563,7 +617,7 @@ static void probe_device_text(const char *path) {
   printf("caps   : 0x%08x%s\n", capability.capabilities,
          (capability.capabilities & V4L2_CAP_VIDEO_CAPTURE) ? " (video capture)" : "");
   printf("formats:\n");
-  for (fmtdesc.index = 0;; fmtdesc.index += 1) {
+  for (fmtdesc.index = 0; fmtdesc.index < 16; fmtdesc.index += 1) {
     memset(&fmtdesc, 0, sizeof(fmtdesc));
     fmtdesc.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     if (ioctl(fd, VIDIOC_ENUM_FMT, &fmtdesc) < 0) break;
@@ -595,7 +649,7 @@ static void probe_device_json(const char *path) {
   json_escape((const char *)capability.bus_info, bus, sizeof(bus));
   printf("{\"device\":\"%s\",\"ok\":true,\"driver\":\"%s\",\"card\":\"%s\",\"bus\":\"%s\",\"capabilities\":%u,\"formats\":[",
          path, driver, card, bus, capability.capabilities);
-  for (fmtdesc.index = 0;; fmtdesc.index += 1) {
+  for (fmtdesc.index = 0; fmtdesc.index < 16; fmtdesc.index += 1) {
     char description[128];
     memset(&fmtdesc, 0, sizeof(fmtdesc));
     fmtdesc.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
@@ -612,6 +666,12 @@ static void probe_device_json(const char *path) {
 }
 
 #else /* _WIN32 */
+
+static int resolve_device_path(const char *requested, char *output, size_t capacity) {
+  if (!requested) return -1;
+  snprintf(output, capacity, "%s", requested);
+  return 0;
+}
 
 static int camera_open_device(oh_camera_t *camera, const oh_config_t *config) {
   memset(camera, 0, sizeof(*camera));
@@ -1116,7 +1176,7 @@ int main(int argc, char **argv) {
   config.width = 1280;
   config.height = 720;
   config.fps = 15;
-  config.device = "/dev/video0";
+  config.device = "auto";
   config.format = "auto";
   memset(&source, 0, sizeof(source));
 
@@ -1161,14 +1221,20 @@ int main(int argc, char **argv) {
       config.json = 1;
     } else if (strcmp(arg, "--verbose") == 0) {
       config.verbose = 1;
+      g_debug_verbose = 1;
     } else if (strcmp(arg, "--list-devices") == 0) {
       list_devices_text();
       return 0;
     } else if (strcmp(arg, "--probe") == 0) {
+      char probe_device[128];
+      if (resolve_device_path(config.device, probe_device, sizeof(probe_device)) != 0) {
+        fprintf(stderr, "no V4L2 capture device found for auto probing.\n");
+        return 1;
+      }
       if (config.json) {
-        probe_device_json(config.device);
+        probe_device_json(probe_device);
       } else {
-        probe_device_text(config.device);
+        probe_device_text(probe_device);
       }
       return 0;
     } else {

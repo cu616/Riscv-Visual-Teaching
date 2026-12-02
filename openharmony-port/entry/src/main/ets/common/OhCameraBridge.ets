@@ -142,7 +142,7 @@ export default class OhCameraBridge {
       helperUrls: ['http://127.0.0.1:8555', 'http://localhost:8555'],
       analysisMaxWidth: 880,
       analysisMaxHeight: 680,
-      defaultOcr: false
+      defaultOcr: true
     };
     if (this.context !== null) {
       try {

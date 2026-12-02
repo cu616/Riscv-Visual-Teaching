@@ -35,7 +35,10 @@
       probeHelperOnDesktop: true,
       analysisMaxWidth: 960,
       analysisMaxHeight: 760,
-      defaultOcr: true
+      defaultOcr: true,
+      // ArkWeb 会按 canvas 的 width/height 属性渲染，CSS 高度约束不可靠，
+      // 预览画布因此主动缩到 760px 以内，避免把对话框下方按钮挤出可视区。
+      previewMaxWidth: 640
     },
     devices: [],
     helpers: [],
@@ -282,7 +285,15 @@
 
   async function probeHelpers() {
     const helpers = await Promise.all(helperCandidates().map((url) => probeHelper(url)));
-    const found = helpers.filter(Boolean);
+    const found = [];
+    const seen = new Set();
+    for (const helper of helpers.filter(Boolean)) {
+      // 127.0.0.1 与 localhost 会命中同一个服务，按设备信息去重。
+      const signature = `${helper.device}|${helper.width}x${helper.height}|${helper.format}|${helper.version}`;
+      if (seen.has(signature)) continue;
+      seen.add(signature);
+      found.push(helper);
+    }
     state.helpers = found;
     return found;
   }
@@ -443,10 +454,12 @@
 
   function drawCanvasInto(source, target) {
     if (!target) return;
-    target.width = source.width;
-    target.height = source.height;
+    const maxWidth = Number(state.config.previewMaxWidth) || 760;
+    const scale = Math.min(1, maxWidth / Math.max(1, source.width));
+    target.width = Math.max(1, Math.round(source.width * scale));
+    target.height = Math.max(1, Math.round(source.height * scale));
     const context = target.getContext("2d");
-    if (context) context.drawImage(source, 0, 0);
+    if (context) context.drawImage(source, 0, 0, target.width, target.height);
   }
 
   /* ------------------------------------------------------------------ */
@@ -465,7 +478,6 @@
       // getCameraCapabilities().analysis 覆盖。
       state.config.analysisMaxWidth = 880;
       state.config.analysisMaxHeight = 680;
-      state.config.defaultOcr = false;
     }
     if (isOpenHarmony() && getOhCameraProxy()?.getCameraCapabilities) {
       const capabilities = callOhCamera("getCameraCapabilities");
@@ -701,6 +713,13 @@
       lines.push("  当前既无系统摄像头也无板端服务：请按 USB 摄像头接入文档启动 ohcamera，或上传照片导入。");
     } else {
       lines.push("  未发现摄像头：可连接外置摄像头、启动板端伴随服务，或上传照片。");
+    }
+    const reportText = lines.join("\n");
+    // 板端排查时把完整诊断输出到控制台，ArkWeb onConsole 会转发到 hilog。
+    try {
+      pageGlobal().console?.log?.(`[camera-diagnostics]\n${reportText}`);
+    } catch {
+      // ignore console failures
     }
     return { lines, data, devices, helpers };
   }

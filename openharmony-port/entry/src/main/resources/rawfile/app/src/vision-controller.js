@@ -38,6 +38,17 @@
 
   function init() {
     cameraApi?.configure?.();
+    // OpenHarmony ArkWeb 对 canvas 的 CSS 高度约束不稳定（预览画布会撑高媒体区、
+    // 把"开始识别"按钮挤到对话框外）。这里用内联样式把预览尺寸钉死。
+    if (cameraApi?.isOpenHarmony?.() && dom.preview) {
+      dom.preview.style.maxHeight = "320px";
+      dom.preview.style.width = "auto";
+      const stage = dom.preview.parentElement;
+      if (stage) {
+        stage.style.height = "340px";
+        stage.style.minHeight = "0";
+      }
+    }
     if (cameraApi && dom.ocrToggle) {
       const config = cameraApi.getConfig();
       // OpenHarmony 端默认关闭按需加载的 OCR（需要联网且耗时），
@@ -80,6 +91,8 @@
   async function openDialog() {
     dom.backdrop.hidden = false;
     document.body.classList.add("vision-dialog-open");
+    const body = dom.backdrop.querySelector(".vision-dialog-body");
+    if (body) body.scrollTop = 0;
     setStatus("请选择摄像头或上传积木照片。");
     await refreshCameraList();
   }
@@ -239,9 +252,12 @@
   }
 
   function showSourcePreview() {
-    dom.preview.width = session.sourceCanvas.width;
-    dom.preview.height = session.sourceCanvas.height;
-    dom.preview.getContext("2d").drawImage(session.sourceCanvas, 0, 0);
+    // ArkWeb 按 canvas 属性尺寸渲染，预览画布限制在 760px 宽，保证下方按钮可见。
+    const maxWidth = Number(cameraApi?.getConfig?.().previewMaxWidth) || 760;
+    const scale = Math.min(1, maxWidth / Math.max(1, session.sourceCanvas.width));
+    dom.preview.width = Math.max(1, Math.round(session.sourceCanvas.width * scale));
+    dom.preview.height = Math.max(1, Math.round(session.sourceCanvas.height * scale));
+    dom.preview.getContext("2d").drawImage(session.sourceCanvas, 0, 0, dom.preview.width, dom.preview.height);
     dom.video.hidden = true;
     dom.preview.hidden = false;
     dom.emptyState.hidden = true;
@@ -621,12 +637,34 @@
       setStatus("当前环境缺少摄像头组件，无法诊断。", true);
       return;
     }
-    if (dom.diagnosticsPanel) dom.diagnosticsPanel.hidden = false;
+    if (dom.diagnosticsPanel) {
+      dom.diagnosticsPanel.hidden = false;
+      dom.diagnosticsPanel.open = true;
+    }
     if (dom.diagnosticsText) dom.diagnosticsText.textContent = "正在采集诊断信息（会请求一次摄像头权限）…";
     setStatus("正在运行摄像头诊断…");
     try {
       const report = await cameraApi.diagnostics({ testUserMedia: true, requestPermission: true });
-      if (dom.diagnosticsText) dom.diagnosticsText.textContent = report.lines.join("\n");
+      // 板端排查：把视觉预览相关元素的实际计算样式一并输出。
+      const styleLines = [];
+      try {
+        const previewStyle = window.getComputedStyle(dom.preview);
+        const stage = dom.preview?.parentElement || null;
+        const stageStyle = stage ? window.getComputedStyle(stage) : null;
+        styleLines.push("--- 视觉预览样式诊断 ---");
+        styleLines.push(`canvas maxHeight=${previewStyle.maxHeight} width=${previewStyle.width} height=${previewStyle.height} display=${previewStyle.display}`);
+        if (stageStyle) styleLines.push(`stage height=${stageStyle.height} minHeight=${stageStyle.minHeight} overflow=${stageStyle.overflow}`);
+        styleLines.push(`dialogBody overflowY=${dom.preview?.closest(".vision-dialog-body") ? window.getComputedStyle(dom.preview.closest(".vision-dialog-body")).overflowY : "n/a"}`);
+      } catch (styleError) {
+        styleLines.push(`样式诊断失败: ${styleError}`);
+      }
+      const allLines = report.lines.concat(styleLines);
+      if (dom.diagnosticsText) dom.diagnosticsText.textContent = allLines.join("\n");
+      try {
+        window.console?.log?.(`[camera-diagnostics]\n${allLines.join("\n")}`);
+      } catch {
+        // ignore
+      }
       setStatus("摄像头诊断完成，结果见上方“摄像头诊断结果”。");
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
