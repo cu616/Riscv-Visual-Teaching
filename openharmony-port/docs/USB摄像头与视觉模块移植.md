@@ -431,3 +431,27 @@ App 侧同时增强：
 > 移植正确性：板端自检用 2400px 内置样例跑完整管线，结果与 PC 基线逐项一致
 > （13 块 / 3 条指令：andi main x12,x29,24 / lw loop x31,x2,x0 / jal x12,loop，置信度 0.86–0.98）。
 > 实拍不准时优先检查：① 是否失焦（看清晰度提示）② 积木是否完整入镜 ③ 是否距离过远（自动裁切会兜底）。
+
+### 摄像头与分辨率自选（helper 1.2.0）
+
+用户反馈"定焦 Q8 不如旧 DSA 清晰，想自己选"，现在视觉对话框里可以直接选：
+
+- **摄像头下拉框**：列出板端 helper 发现的所有 UVC 摄像头（如
+  `USB 摄像头（Q8 HD Webcam · /dev/video20 · 当前 1920×1080）`、
+  `USB 摄像头（DSA HD USB Camera · /dev/video22）`），选择后点"打开摄像头"即切换。
+- **分辨率下拉框**：自动（最高）/1920×1080/1280×720/960×540/640×480，切换时会热重启流。
+- 切换失败会自动回退到自动设备，不会把 helper 卡死。
+
+helper 新增两个 HTTP 接口（供 App 调用）：
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /devices` | 列出所有可用 UVC 采集节点（过滤 metadata 节点、按 card 去重） |
+| `GET /configure?device=/dev/videoN&width=W&height=H&format=auto` | 运行时切换设备/分辨率/格式，返回实际生效值；失败自动回退 auto |
+
+App 侧对应实现：`camera-source.js` 的 `fetchHelperDevices()` / `configureHelper()`，
+`startPreview()` 支持 `configure` 参数；视觉对话框新增"分辨率"下拉与"重新探测"按钮。
+
+实机验证：App 内从 Q8（/dev/video20）切换到旧 DSA（/dev/video22）成功，
+helper `/info` 返回 `DSA HD USB Camera 1920x1080 MJPG` 且画面正常；
+分辨率在同一设备上 1920×1080 ↔ 1280×720 切换正常。

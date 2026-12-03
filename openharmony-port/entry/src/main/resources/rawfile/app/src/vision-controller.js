@@ -10,6 +10,7 @@
     close: document.getElementById("visionCloseBtn"),
     cancel: document.getElementById("visionCancelBtn"),
     cameraSelect: document.getElementById("visionCameraSelect"),
+    cameraResolution: document.getElementById("visionCameraResolution"),
     startCamera: document.getElementById("visionStartCameraBtn"),
     captureFrame: document.getElementById("visionCaptureFrameBtn"),
     imageInput: document.getElementById("visionImageInput"),
@@ -141,6 +142,15 @@
     }
   }
 
+  function parseResolutionChoice(value) {
+    if (!value || value === "auto") return { width: 0, height: 0 };
+    const parts = String(value).split("x").map((item) => Number(item));
+    return {
+      width: Number.isFinite(parts[0]) ? parts[0] : 0,
+      height: Number.isFinite(parts[1]) ? parts[1] : 0
+    };
+  }
+
   async function startCamera() {
     if (!cameraApi) return;
     const device = cameraApi.findDevice(dom.cameraSelect.value);
@@ -152,11 +162,26 @@
     setStatus("正在请求摄像头权限…");
     dom.startCamera.disabled = true;
     try {
+      const resolution = parseResolutionChoice(dom.cameraResolution?.value);
+      const helperConfigure = device.provider === "helper" && cameraApi.configureHelper
+        ? {
+            configure: {
+              device: device.helperDevicePath || "auto",
+              width: resolution.width,
+              height: resolution.height,
+              format: "auto"
+            }
+          }
+        : {};
+      if (helperConfigure.configure) {
+        setStatus(`正在切换板端摄像头（${resolution.width ? `${resolution.width}×${resolution.height}` : "自动最高分辨率"}）…`);
+      }
       const opened = await cameraApi.startPreview(device, {
         video: dom.video,
         canvas: dom.preview,
         width: 1920,
-        height: 1080
+        height: 1080,
+        ...helperConfigure
       });
       session.camera = opened;
       if (opened.mode === "browser-video") {

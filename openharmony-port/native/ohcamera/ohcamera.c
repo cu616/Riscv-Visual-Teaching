@@ -73,7 +73,7 @@ typedef int oh_socket_t;
 #define OH_PID() ((long)getpid())
 #endif
 
-#define OHCAM_VERSION "1.1.0"
+#define OHCAM_VERSION "1.2.0"
 #define OHCAM_MAX_BUFFERS 4
 #define OHCAM_MAX_DEVICES 32
 #define OHCAM_MAX_REQUEST 8192
@@ -1075,7 +1075,193 @@ static void http_serve_index(oh_socket_t client, oh_source_t *source) {
   http_send(client, 200, "text/html; charset=utf-8", "", body, strlen(body));
 }
 
-static void http_handle_request(oh_socket_t client, oh_source_t *source, const oh_config_t *config, const char *request) {
+
+/* ------------------------------------------------------------------ */
+/* runtime camera selection (GET /devices, GET /configure)             */
+/* ------------------------------------------------------------------ */
+
+static int hex_digit_value(char value) {
+  if (value >= '0' && value <= '9') return value - '0';
+  if (value >= 'a' && value <= 'f') return value - 'a' + 10;
+  if (value >= 'A' && value <= 'F') return value - 'A' + 10;
+  return -1;
+}
+
+static void url_decode(const char *input, char *output, size_t capacity) {
+  size_t used = 0;
+  while (input && *input && used + 1 < capacity) {
+    if (*input == '%' && input[1] && input[2]) {
+      int high = hex_digit_value(input[1]);
+      int low = hex_digit_value(input[2]);
+      if (high >= 0 && low >= 0) {
+        output[used] = (char)((high << 4) | low);
+        used += 1;
+        input += 3;
+        continue;
+      }
+    }
+    output[used] = *input;
+    used += 1;
+    input += 1;
+  }
+  output[used] = '\0';
+}
+
+static int query_parameter(const char *query, const char *name, char *output, size_t capacity) {
+  size_t name_length = strlen(name);
+  output[0] = '\0';
+  if (!query) return 0;
+  while (*query) {
+    const char *next = strchr(query, '&');
+    size_t segment_length = next ? (size_t)(next - query) : strlen(query);
+    if (segment_length > name_length && strncmp(query, name, name_length) == 0 && query[name_length] == '=') {
+      size_t copy_length = segment_length - name_length - 1;
+      char raw[512];
+      if (copy_length >= sizeof(raw)) copy_length = sizeof(raw) - 1;
+      memcpy(raw, query + name_length + 1, copy_length);
+      raw[copy_length] = '\0';
+      url_decode(raw, output, capacity);
+      return 1;
+    }
+    if (!next) break;
+    query = next + 1;
+  }
+  return 0;
+}
+
+static char g_runtime_device[128] = "auto";
+static char g_runtime_format[16] = "auto";
+
+#ifndef _WIN32
+static void handle_devices_request(oh_socket_t client) {
+  char body[2048];
+  size_t used = 0;
+  int first = 1;
+  int index;
+  char seen_cards[8][96];
+  int seen_count = 0;
+  used += (size_t)snprintf(body + used, sizeof(body) - used, "{\"ok\":true,\"devices\":[");
+  for (index = 0; index < OHCAM_MAX_DEVICES; index += 1) {
+    char path_buffer[64];
+    int fd;
+    int duplicate = 0;
+    int skip = 0;
+    struct v4l2_capability capability;
+    struct v4l2_format probe_format;
+    snprintf(path_buffer, sizeof(path_buffer), "/dev/video%d", index);
+    fd = open(path_buffer, O_RDWR | O_NONBLOCK, 0);
+    if (fd < 0) continue;
+    memset(&capability, 0, sizeof(capability));
+    if (OH_IOCTL(fd, VIDIOC_QUERYCAP, &capability, 1) < 0 || !(capability.capabilities & V4L2_CAP_VIDEO_CAPTURE)) {
+      close(fd);
+      continue;
+    }
+    if (strcmp((const char *)capability.driver, "uvcvideo") != 0) {
+      close(fd);
+      continue;
+    }
+    /* UVC 每台相机会暴露采集节点 + metadata 节点，metadata 节点 G_FMT 会失败。 */
+    memset(&probe_format, 0, sizeof(probe_format));
+    probe_format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    if (OH_IOCTL(fd, VIDIOC_G_FMT, &probe_format, 1) < 0) skip = 1;
+    close(fd);
+    if (skip) continue;
+    /* 同一张 card 只列第一个可用节点。 */
+    for (int seen = 0; seen < seen_count; seen += 1) {
+      if (strncmp(seen_cards[seen], (const char *)capability.card, sizeof(seen_cards[0]) - 1) == 0) {
+        duplicate = 1;
+        break;
+      }
+    }
+    if (duplicate) continue;
+    if (seen_count < 8) {
+      snprintf(seen_cards[seen_count], sizeof(seen_cards[0]), "%.95s", (const char *)capability.card);
+      seen_count += 1;
+    }
+    if (used + 220 >= sizeof(body)) break;
+    used += (size_t)snprintf(body + used, sizeof(body) - used,
+      "%s{\"path\":\"%s\",\"driver\":\"%s\",\"card\":\"%.96s\"}",
+      first ? "" : ",", path_buffer, (const char *)capability.driver, (const char *)capability.card);
+    first = 0;
+  }
+  used += (size_t)snprintf(body + used, sizeof(body) - used, "]}");
+  http_send(client, 200, "application/json; charset=utf-8", "", body, strlen(body));
+}
+
+static void handle_configure_request(oh_socket_t client, oh_source_t *source, oh_config_t *config, const char *query) {
+  char body[512];
+  char device[128];
+  char width_text[16];
+  char height_text[16];
+  char format[16];
+  char reason[160];
+  int width = 0;
+  int height = 0;
+  int failed = 0;
+  if (source->kind != 0) {
+    snprintf(body, sizeof(body), "{\"ok\":false,\"reason\":\"fake source cannot be reconfigured\"}");
+    http_send(client, 200, "application/json; charset=utf-8", "", body, strlen(body));
+    return;
+  }
+  if (!query_parameter(query, "device", device, sizeof(device)) || !device[0]) snprintf(device, sizeof(device), "auto");
+  if (query_parameter(query, "width", width_text, sizeof(width_text))) width = atoi(width_text);
+  if (query_parameter(query, "height", height_text, sizeof(height_text))) height = atoi(height_text);
+  if (!query_parameter(query, "format", format, sizeof(format)) || !format[0]) snprintf(format, sizeof(format), "auto");
+  snprintf(g_runtime_device, sizeof(g_runtime_device), "%s", device);
+  snprintf(g_runtime_format, sizeof(g_runtime_format), "%s", format);
+  config->device = g_runtime_device;
+  config->format = g_runtime_format;
+  config->width = (uint32_t)width;
+  config->height = (uint32_t)height;
+  camera_close(&source->camera);
+  if (camera_open_device(&source->camera, config) != 0 || camera_start_streaming(&source->camera) != 0) {
+    snprintf(reason, sizeof(reason), "camera open failed with the requested settings");
+    failed = 1;
+    camera_close(&source->camera);
+  } else {
+    int warmup = 0;
+    while (warmup < 100 && !source->camera.has_frame) {
+      camera_drain(&source->camera);
+      oh_sleep_ms(20);
+      warmup += 1;
+    }
+    if (!source->camera.has_frame) {
+      snprintf(reason, sizeof(reason), "camera opened but produced no frames");
+      failed = 1;
+    }
+  }
+  if (failed) {
+    /* roll back to auto so the service keeps working */
+    snprintf(g_runtime_device, sizeof(g_runtime_device), "auto");
+    snprintf(g_runtime_format, sizeof(g_runtime_format), "auto");
+    config->device = g_runtime_device;
+    config->format = g_runtime_format;
+    config->width = 0;
+    config->height = 0;
+    camera_close(&source->camera);
+    if (camera_open_device(&source->camera, config) == 0) camera_start_streaming(&source->camera);
+    snprintf(body, sizeof(body), "{\"ok\":false,\"reason\":\"%s\",\"revertedToAuto\":true}", reason);
+    http_send(client, 200, "application/json; charset=utf-8", "", body, strlen(body));
+    return;
+  }
+  snprintf(body, sizeof(body),
+    "{\"ok\":true,\"device\":\"%s\",\"width\":%u,\"height\":%u,\"format\":\"%s\"}",
+    source->camera.device, source->camera.width, source->camera.height, format_name(source->camera.pixelformat));
+  http_send(client, 200, "application/json; charset=utf-8", "", body, strlen(body));
+}
+#else
+static void handle_devices_request(oh_socket_t client) {
+  const char *body = "{\"ok\":false,\"reason\":\"not supported on windows\"}";
+  http_send(client, 200, "application/json; charset=utf-8", "Access-Control-Allow-Origin: *\r\n", body, (size_t)strlen(body));
+}
+static void handle_configure_request(oh_socket_t client, oh_source_t *source, oh_config_t *config, const char *query) {
+  const char *body = "{\"ok\":false,\"reason\":\"not supported on windows\"}";
+  (void)source; (void)config; (void)query;
+  http_send(client, 200, "application/json; charset=utf-8", "Access-Control-Allow-Origin: *\r\n", body, (size_t)strlen(body));
+}
+#endif
+
+static void http_handle_request(oh_socket_t client, oh_source_t *source, oh_config_t *config, const char *request) {
   char method[16];
   char path[512];
   char *query;
@@ -1106,6 +1292,14 @@ static void http_handle_request(oh_socket_t client, oh_source_t *source, const o
   }
   if (strcmp(path, "/frame.rgba") == 0) {
     http_serve_rgba(client, source);
+    return;
+  }
+  if (strcmp(path, "/devices") == 0) {
+    handle_devices_request(client);
+    return;
+  }
+  if (strcmp(path, "/configure") == 0) {
+    handle_configure_request(client, source, config, query ? query + 1 : NULL);
     return;
   }
   if (strcmp(path, "/") == 0 || strcmp(path, "/index.html") == 0) {
@@ -1149,7 +1343,7 @@ static void set_socket_timeout(oh_socket_t socket, int milliseconds) {
 #endif
 }
 
-static int run_server(oh_source_t *source, const oh_config_t *config) {
+static int run_server(oh_source_t *source, oh_config_t *config) {
   oh_socket_t listener = OH_INVALID_SOCKET;
   struct sockaddr_in address;
   int reuse = 1;

@@ -272,10 +272,15 @@
         state.lastHelperError = `${baseUrl} /info 内容无效`;
         return null;
       }
+      const devices = await fetchHelperDevices(baseUrl);
+      if (isOpenHarmony()) {
+        console.log(`[camera-source] helper ${baseUrl} devices=${devices.length}`);
+      }
       state.lastHelperError = "";
       return {
         baseUrl,
         info,
+        devices,
         width: Number(info.width) || 0,
         height: Number(info.height) || 0,
         device: String(info.device || ""),
@@ -289,6 +294,43 @@
       state.lastHelperError = `${baseUrl} 连接失败: ${error?.message || error}`;
       return null;
     }
+  }
+
+  async function fetchHelperDevices(baseUrl) {
+    try {
+      const response = await fetchWithTimeout(`${baseUrl}/devices`, {}, HELPER_PROBE_TIMEOUT);
+      if (!response || !response.ok) return [];
+      const payload = safeParse(await response.text());
+      if (!payload || payload.ok === false || !Array.isArray(payload.devices)) return [];
+      return payload.devices
+        .filter((item) => item && item.path)
+        .map((item) => ({
+          path: String(item.path),
+          card: String(item.card || item.driver || ""),
+          driver: String(item.driver || "")
+        }));
+    } catch {
+      return [];
+    }
+  }
+
+  /* 运行时切换板端摄像头 / 分辨率（helper 1.2+ 提供 /configure）。 */
+  async function configureHelper(baseUrl, settings = {}) {
+    const params = [];
+    if (settings.device) params.push(`device=${encodeURIComponent(settings.device)}`);
+    if (settings.width) params.push(`width=${Number(settings.width) || 0}`);
+    if (settings.height) params.push(`height=${Number(settings.height) || 0}`);
+    if (settings.format) params.push(`format=${encodeURIComponent(settings.format)}`);
+    const url = `${baseUrl}/configure${params.length ? `?${params.join("&")}` : ""}`;
+    const response = await fetchWithTimeout(url, {}, 12000);
+    if (!response || !response.ok) throw new Error(`板端摄像头切换失败（HTTP ${response?.status || 0}）`);
+    const payload = safeParse(await response.text());
+    if (!payload) throw new Error("板端摄像头切换返回内容无效");
+    if (payload.ok === false) {
+      throw new Error(payload.reason || "板端摄像头切换失败，已回退自动设置");
+    }
+    state.lastHelperError = "";
+    return payload;
   }
 
   async function probeHelpers() {
@@ -317,16 +359,37 @@
   }
 
   function helperDevices(found) {
-    return found.map((helper) => ({
-      id: `helper:${helper.baseUrl}`,
-      provider: "helper",
-      label: helper.device
-        ? `USB 摄像头（板端服务 · ${helper.device}${helper.width ? ` · ${helper.width}×${helper.height}` : ""}）`
-        : "USB 摄像头（板端服务）",
-      detail: `${helper.card || helper.driver || ""} ${helper.format || "MJPEG"} ${helper.width}x${helper.height} · ${helper.baseUrl}`.trim(),
-      baseUrl: helper.baseUrl,
-      info: helper.info
-    }));
+    const devices = [];
+    for (const helper of found) {
+      const currentPath = String(helper.device || "");
+      const deviceList = Array.isArray(helper.devices) && helper.devices.length ? helper.devices : null;
+      if (!deviceList) {
+        // helper 版本较旧（无 /devices）或 fake 源：保留单一入口。
+        devices.push({
+          id: `helper:${helper.baseUrl}`,
+          provider: "helper",
+          label: `USB 摄像头（板端服务${currentPath ? ` · ${currentPath}` : ""}${helper.width ? ` · 当前 ${helper.width}×${helper.height}` : ""}）`,
+          detail: `${helper.card || helper.driver || ""} ${helper.format || "MJPEG"} ${helper.width}x${helper.height} · ${helper.baseUrl}`.trim(),
+          baseUrl: helper.baseUrl,
+          helperDevicePath: "auto",
+          info: helper.info
+        });
+        continue;
+      }
+      for (const candidate of deviceList) {
+        const isActive = candidate.path === currentPath;
+        devices.push({
+          id: `helper:${helper.baseUrl}|${candidate.path}`,
+          provider: "helper",
+          label: `USB 摄像头（${candidate.card || "板端摄像头"} · ${candidate.path}${isActive && helper.width ? ` · 当前 ${helper.width}×${helper.height}` : ""}）`,
+          detail: `${candidate.driver || "uvcvideo"} · ${helper.baseUrl}`,
+          baseUrl: helper.baseUrl,
+          helperDevicePath: candidate.path,
+          info: isActive ? helper.info : null
+        });
+      }
+    }
+    return devices;
   }
 
   async function drawBitmapToCanvas(bitmap, canvas) {
@@ -540,6 +603,21 @@
     stopPreview();
     const device = typeof deviceOrId === "string" ? findDevice(deviceOrId) : deviceOrId;
     if (!device) throw new Error("请先选择摄像头。");
+    if (device.provider === "helper" && options.configure) {
+      const configured = await configureHelper(device.baseUrl, {
+        device: options.configure.device || device.helperDevicePath || "auto",
+        width: options.configure.width,
+        height: options.configure.height,
+        format: options.configure.format
+      });
+      device.info = configured;
+      // 切换后刷新设备信息，后续 /info、帧来源都以新配置为准
+      const refreshed = await probeHelper(device.baseUrl);
+      if (refreshed) {
+        device.info = refreshed.info;
+        device.helperDevicePath = refreshed.device || device.helperDevicePath;
+      }
+    }
     let result;
     if (device.provider === "browser") {
       result = await startBrowserCamera(device, options);
@@ -775,6 +853,8 @@
     listDevices,
     canPickPhoto,
     pickPhoto,
+    configureHelper,
+    fetchHelperDevices,
     pauseFramePreview,
     probeHelpers,
     refreshBoardCapabilities,

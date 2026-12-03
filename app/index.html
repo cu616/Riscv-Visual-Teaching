@@ -394,6 +394,16 @@
                 摄像头
                 <select id="visionCameraSelect" aria-label="选择摄像头"></select>
               </label>
+              <label>
+                分辨率
+                <select id="visionCameraResolution" aria-label="选择摄像头分辨率">
+                  <option value="auto">自动（最高）</option>
+                  <option value="1920x1080">1920×1080</option>
+                  <option value="1280x720">1280×720</option>
+                  <option value="960x540">960×540</option>
+                  <option value="640x480">640×480</option>
+                </select>
+              </label>
               <button id="visionStartCameraBtn" type="button">打开摄像头</button>
               <button id="visionCaptureFrameBtn" class="primary" type="button" disabled>拍照</button>
               <label class="file-button" title="从本地选择积木照片">

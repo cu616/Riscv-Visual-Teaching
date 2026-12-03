@@ -190,6 +190,18 @@ if (!visionController.includes("resetAnalysisResult") || !visionController.inclu
 if (!/OpenHarmony\|ArkWeb/i.test(appScript)) {
   throw new Error("app.js must detect the OpenHarmony runtime via UA (ArkWeb proxy injection is late).");
 }
+const cameraSourceText = await readFile(join(appRoot, "src", "camera-source.js"), "utf8");
+if (!cameraSourceText.includes("fetchHelperDevices") || !cameraSourceText.includes("configureHelper")) {
+  throw new Error("camera-source.js must support board camera/resolution selection (/devices + /configure).");
+}
+const appIndexText = await readFile(join(appRoot, "index.html"), "utf8");
+if (!appIndexText.includes("visionCameraResolution")) {
+  throw new Error("index.html must expose the camera resolution selector.");
+}
+const helperSourceText = await readFile(join(portRoot, "native", "ohcamera", "ohcamera.c"), "utf8");
+if (!helperSourceText.includes('"/devices"') || !helperSourceText.includes('"/configure"')) {
+  throw new Error("ohcamera.c must expose /devices and /configure runtime switching endpoints.");
+}
 const visionSource = await readFile(join(appRoot, "src", "vision.js"), "utf8");
 if (!visionSource.includes("analyzeCroppedRegion") || !visionSource.includes("coloredRegionBoundingBox")) {
   throw new Error("vision.js must keep the far-shot auto-crop fallback (analyzeCroppedRegion).");

@@ -136,3 +136,17 @@ nohup /data/local/tmp/ohcamera --device /dev/video0 --port 8555 > /data/local/tm
 
 - 默认只监听 `127.0.0.1`，局域网不可访问。
 - 不写入任何存储；帧数据只在内存中保留最新一帧。
+
+## HTTP API
+
+| Endpoint | Description |
+| --- | --- |
+| `GET /info` | current device/format/size/fps/frame counters |
+| `GET /frame.jpg` | newest frame as JPEG (MJPG cameras) |
+| `GET /frame.rgba` | newest frame as raw RGBA (YUYV cameras) |
+| `GET /devices` | all usable UVC capture nodes (metadata nodes filtered, deduped by card) |
+| `GET /configure?device=/dev/videoN&width=W&height=H&format=auto` | switch device/resolution/format at runtime; falls back to auto on failure |
+| `GET /health` | liveness check |
+
+Version 1.2.0 also adds a camera watchdog: if no frames arrive for 8 seconds
+(unplug / camera swap / stalled stream) the helper reopens the camera automatically.
