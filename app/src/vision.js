@@ -743,6 +743,7 @@
   function mapFieldsFromOperands(fields, operands) {
     const used = new Set();
     const values = {};
+    const fieldOperands = {};
     fields.forEach((field) => {
       const expectedKind = fieldKind(field);
       const operandIndex = operands.findIndex((operand, index) => !used.has(index) && operand.kind === expectedKind);
@@ -751,10 +752,12 @@
         return;
       }
       used.add(operandIndex);
+      fieldOperands[field] = operands[operandIndex];
       values[field] = fieldValueFromDetection(field, operands[operandIndex]);
     });
     return {
       values,
+      fieldOperands,
       unmatchedOperands: operands.filter((operand, index) => !used.has(index))
     };
   }
@@ -915,6 +918,7 @@
         labelTag,
         definitionLabel,
         values,
+        fieldOperands: mappedFields.fieldOperands,
         sequenceValues: operands.map((operand) => operand.value),
         operands,
         source: instruction,
@@ -1233,6 +1237,93 @@
     return reliable ? { ...best, accepted: true } : null;
   }
 
+  function canvasFromImage(image) {
+    const canvas = document.createElement("canvas");
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    const data = context.createImageData(image.width, image.height);
+    data.data.set(image.data);
+    context.putImageData(data, 0, 0);
+    return canvas;
+  }
+
+  function stretchStickerContrast(image) {
+    let low = 255;
+    let high = 0;
+    for (let i = 0; i < image.data.length; i += 4) {
+      const value = image.data[i] * 0.299 + image.data[i + 1] * 0.587 + image.data[i + 2] * 0.114;
+      if (value < low) low = value;
+      if (value > high) high = value;
+    }
+    if (high - low < 24) return image;
+    const scale = 255 / (high - low);
+    const data = new Uint8ClampedArray(image.data);
+    for (let i = 0; i < data.length; i += 4) {
+      for (let channel = 0; channel < 3; channel += 1) {
+        data[i + channel] = clamp((image.data[i + channel] - low) * scale, 0, 255);
+      }
+    }
+    return { width: image.width, height: image.height, data };
+  }
+
+  /* 单个标签第一次匹配失败时，用"锐化 / 2x 上采样 / 对比度拉伸"三种变体再试，
+   * 并保留前几个候选值，供 App 显示"可能是 x1"的一键修正。 */
+  function retryStickerWithEnhancedCrops(image, detection, printed) {
+    const candidates = [];
+    const collect = (match) => {
+      if (!match) return;
+      if (Array.isArray(match.candidates)) candidates.push(...match.candidates);
+      if (match.value && match.confidence >= 0.45) {
+        candidates.push({ value: match.value, confidence: match.confidence });
+      }
+    };
+    let accepted = null;
+    try {
+      if (enhancedRetryBudget <= 0) {
+        return { accepted: null, candidates: [] };
+      }
+      enhancedRetryBudget -= 1;
+      const base = canvasFromImage(image);
+      const variants = [];
+      try {
+        const sharpened = sharpenCanvas(base, 1.2, 1.4);
+        variants.push(sharpened.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, sharpened.width, sharpened.height));
+      } catch (error) { /* canvas filter unsupported, fall back to contrast stretch */ }
+      if (!variants.length) {
+        try {
+          variants.push(stretchStickerContrast(image));
+        } catch (error) { /* ignore */ }
+      }
+      for (const variant of variants) {
+        let match = null;
+        try {
+          match = printed.match(variant, detection.kind, detection.category);
+        } catch (error) {
+          continue;
+        }
+        collect(match);
+        if ((match.accepted || match.unsupported) && (!accepted || match.confidence > accepted.confidence)) {
+          accepted = match;
+        }
+      }
+    } catch (error) {
+      /* enhancement is best-effort */
+    }
+    const unique = new Map();
+    for (const candidate of candidates) {
+      if (!candidate || !candidate.value) continue;
+      if (!unique.has(candidate.value) || unique.get(candidate.value).confidence < candidate.confidence) {
+        unique.set(candidate.value, candidate);
+      }
+    }
+    const ranked = [...unique.values()]
+      .filter((item) => item.confidence >= 0.5)
+      .sort((a, b) => b.confidence - a.confidence)
+      .slice(0, 3);
+    return { accepted, candidates: ranked };
+  }
+
   function matchPrintedDetection(sourceCanvas, analysis, detection, retryCrop = false) {
     const printed = global.RiscVPrintedLabels;
     if (!printed || !detection.stickerRect) return false;
@@ -1293,7 +1384,21 @@
         detection.area = detection.width * detection.height;
       }
     }
+    if (!match.accepted && !match.unsupported) {
+      const cheap = (match.candidates || []).filter((item) => item && item.value && item.confidence >= 0.5);
+      if (cheap.length) detection.suggestions = cheap.slice(0, 3);
+      // 指令积木（opcode）匹配成本最高，跳过增强重试，优先靠人工修正。
+      if (detection.kind !== "instruction") {
+        const enhanced = retryStickerWithEnhancedCrops(image, detection, printed);
+        if (enhanced.accepted) {
+          match = enhanced.accepted;
+        } else if (enhanced.candidates.length) {
+          detection.suggestions = enhanced.candidates;
+        }
+      }
+    }
     if (!match.accepted && !match.unsupported) return false;
+    detection.suggestions = [];
     detection.rawText = match.value;
     detection.confidence = match.confidence;
     detection.templateMatched = match.accepted;
@@ -1513,7 +1618,11 @@
     return cropped;
   }
 
+  // 每个分析任务最多做几次"增强裁剪重试"，避免在模糊照片上为每个贴纸都跑昂贵匹配。
+  let enhancedRetryBudget = 0;
+
   async function analyzeCanvas(sourceCanvas, options = {}) {
+    enhancedRetryBudget = 3;
     if (!sourceCanvas?.width || !sourceCanvas?.height) {
       throw new Error("请先拍照或选择一张积木照片。");
     }

@@ -4893,3 +4893,39 @@ body.vision-dialog-open {
   background: rgba(239, 68, 68, 0.16);
   color: #b91c1c;
 }
+
+.vision-field-missing > input,
+.vision-field-missing > select {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.08);
+}
+.vision-suggest-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: #a16207;
+}
+.vision-suggest-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.12);
+  color: #92400e;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.vision-suggest-chip em {
+  font-style: normal;
+  font-weight: 400;
+  opacity: 0.72;
+}
+.vision-suggest-chip:hover {
+  background: rgba(245, 158, 11, 0.22);
+}

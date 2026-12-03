@@ -757,22 +757,37 @@
     const detected = draft.values[field] !== undefined && draft.values[field] !== ""
       ? draft.values[field]
       : draft.sequenceValues[fieldIndex] ?? "";
+    const operand = draft.fieldOperands ? draft.fieldOperands[field] : null;
+    const suggestions = !detected && operand && Array.isArray(operand.suggestions)
+      ? operand.suggestions.filter((item) => item && item.value).slice(0, 3)
+      : [];
     if (kind === "label") {
       return `
-        <label>
+        <label class="${detected ? "" : "vision-field-missing"}">
           ${escapeHtml(fieldDisplayName(field))}
           <select data-vision-field="${escapeHtml(field)}">${renderLabelOptions(detected)}</select>
+          ${renderFieldSuggestions(field, suggestions)}
         </label>
       `;
     }
     const type = kind === "immediate" ? "number" : "text";
     const placeholder = kind === "register" ? "x0～x31" : "整数";
     return `
-      <label>
+      <label class="${detected ? "" : "vision-field-missing"}">
         ${escapeHtml(fieldDisplayName(field))}
         <input data-vision-field="${escapeHtml(field)}" type="${type}" value="${escapeHtml(detected)}" placeholder="${placeholder}" />
+        ${renderFieldSuggestions(field, suggestions)}
       </label>
     `;
+  }
+
+  function renderFieldSuggestions(field, suggestions) {
+    if (!suggestions.length) return "";
+    const buttons = suggestions.map((item) => {
+      const confidence = Math.round(Number(item.confidence || 0) * 100);
+      return `<button type="button" class="vision-suggest-chip" data-vision-suggest-field="${escapeHtml(field)}" data-vision-suggest-value="${escapeHtml(String(item.value))}" title="采用这个候选值（匹配度 ${confidence}%）">${escapeHtml(String(item.value))}<em>${confidence}%</em></button>`;
+    }).join("");
+    return `<span class="vision-suggest-row"><span>未识别，可能是：</span>${buttons}</span>`;
   }
 
   function renderDetectedOperands(draft) {
@@ -801,6 +816,27 @@
     const row = event.target.closest("[data-vision-index]");
     if (!row) return;
     const draftIndex = Number(row.dataset.visionIndex);
+    const suggestionButton = event.target.closest("[data-vision-suggest-field]");
+    if (suggestionButton) {
+      const draft = session.drafts[draftIndex];
+      if (!draft) return;
+      syncDraftFromRow(row, draft);
+      const field = suggestionButton.dataset.visionSuggestField;
+      const value = suggestionButton.dataset.visionSuggestValue || "";
+      draft.values[field] = value;
+      const operand = draft.fieldOperands ? draft.fieldOperands[field] : null;
+      if (operand) {
+        operand.value = value;
+        operand.rawText = value;
+        operand.templateMatched = true;
+        operand.suggestions = [];
+      }
+      validateDraft(draft);
+      renderDrafts();
+      updateApplyState();
+      setStatus(`已采用候选值 ${value}，请核对后导入。`);
+      return;
+    }
     if (event.target.closest("[data-vision-delete-instruction]")) {
       session.drafts.splice(draftIndex, 1);
       renderDrafts();

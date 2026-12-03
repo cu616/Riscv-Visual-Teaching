@@ -173,7 +173,7 @@
     { softer = false, clippedBottom = false, coarse = false } = {}) {
     const points = inkPoints(image, softer, clippedBottom);
     const templates = (bank?.samples || []).filter((item) => item.kind === kind);
-    if (!templates.length) return { value: "", accepted: false, confidence: 0 };
+    if (!templates.length) return { value: "", accepted: false, confidence: 0, candidates: [] };
     const scores = new Map();
     function scoreAngle(angle) {
       const signature = signatureFromPoints(points, angle);
@@ -206,7 +206,10 @@
       const alternative = match(image, kind, category, bank, { softer: true, clippedBottom, coarse });
       if (alternative.accepted || alternative.unsupported) return alternative;
     }
-    return { ...best, margin, accepted: accepted && !unsupported && !categoryMismatch, unsupported, categoryMismatch };
+    return {
+      ...best, margin, accepted: accepted && !unsupported && !categoryMismatch, unsupported, categoryMismatch,
+      candidates: ranked.slice(0, 3).map((item) => ({ value: item.value, confidence: Number(item.confidence.toFixed(3)) }))
+    };
   }
 
   global.RiscVPrintedLabels = { createSignature, encodeSignature, match };
