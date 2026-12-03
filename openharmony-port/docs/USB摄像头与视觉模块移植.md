@@ -452,6 +452,8 @@ helper 新增两个 HTTP 接口（供 App 调用）：
 App 侧对应实现：`camera-source.js` 的 `fetchHelperDevices()` / `configureHelper()`，
 `startPreview()` 支持 `configure` 参数；视觉对话框新增"分辨率"下拉与"重新探测"按钮。
 
+![摄像头与分辨率自选](images/vision-camera-picker.png)
+
 实机验证：App 内从 Q8（/dev/video20）切换到旧 DSA（/dev/video22）成功，
 helper `/info` 返回 `DSA HD USB Camera 1920x1080 MJPG` 且画面正常；
 分辨率在同一设备上 1920×1080 ↔ 1280×720 切换正常。
