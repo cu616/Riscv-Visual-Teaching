@@ -13,6 +13,7 @@
     cameraResolution: document.getElementById("visionCameraResolution"),
     startCamera: document.getElementById("visionStartCameraBtn"),
     captureFrame: document.getElementById("visionCaptureFrameBtn"),
+    sharpnessBadge: document.getElementById("visionSharpnessBadge"),
     imageInput: document.getElementById("visionImageInput"),
     video: document.getElementById("visionVideo"),
     preview: document.getElementById("visionPreviewCanvas"),
@@ -35,7 +36,8 @@
     sourceCanvas: document.createElement("canvas"),
     result: null,
     drafts: [],
-    busy: false
+    busy: false,
+    sharpnessTimer: null
   };
 
   function init() {
@@ -201,6 +203,7 @@
       dom.emptyState.hidden = true;
       dom.captureFrame.disabled = false;
       dom.startCamera.textContent = "重新取景";
+      startSharpnessMonitor();
       setStatus(opened.hint || "摄像头已连接。请让所有标签正对镜头，再点击“拍照”。");
       await refreshCameraList();
       dom.cameraSelect.value = device.id;
@@ -227,6 +230,7 @@
             dom.emptyState.hidden = true;
             dom.captureFrame.disabled = false;
             dom.startCamera.textContent = "重新取景";
+            startSharpnessMonitor();
             restored = true;
           } catch {
             restored = false;
@@ -243,6 +247,7 @@
   }
 
   function stopCamera() {
+    stopSharpnessMonitor();
     cameraApi?.stopPreview?.();
     session.camera = null;
     if (dom.video) dom.video.srcObject = null;
@@ -255,13 +260,13 @@
    * 固定焦距摄像头（如 Q8）离得太近时会明显失焦，打印标签模板匹配会大幅变差，
    * 所以拍照后先给出可操作的提示，而不是等识别结果不对再猜。
    */
-  function estimateSharpnessScore(canvas) {
+  function estimateSharpnessScore(canvas, targetWidth = 480) {
     if (!canvas?.width || !canvas?.height) return 0;
     try {
-      const targetWidth = Math.min(480, canvas.width);
-      const scale = targetWidth / canvas.width;
+      const sampleWidth = Math.min(targetWidth, canvas.width);
+      const scale = sampleWidth / canvas.width;
       const work = document.createElement("canvas");
-      work.width = Math.max(16, Math.round(targetWidth));
+      work.width = Math.max(16, Math.round(sampleWidth));
       work.height = Math.max(16, Math.round(canvas.height * scale));
       const context = work.getContext("2d", { willReadFrequently: true });
       context.drawImage(canvas, 0, 0, work.width, work.height);
@@ -293,13 +298,81 @@
     }
   }
 
+  /*
+   * 取景时实时显示清晰度，让用户在拍照前就能调整距离/对焦，
+   * 而不是拍完才发现模糊。阈值按 240px 采样宽度标定：
+   * 电脑端参考照片约 33–36，清晰可用 ≥32，20–31 一般，<20 基本失焦。
+   */
+  function updateSharpnessBadge() {
+    const badge = dom.sharpnessBadge;
+    if (!badge) return;
+    if (!session.camera || !dom.preview || dom.preview.hidden) {
+      badge.hidden = true;
+      return;
+    }
+    const score = estimateSharpnessScore(dom.preview, 240);
+    badge.hidden = false;
+    badge.textContent = `清晰度 ${Math.round(score)}`;
+    badge.classList.toggle("good", score >= 32);
+    badge.classList.toggle("warn", score >= 20 && score < 32);
+    badge.classList.toggle("bad", score < 20);
+    badge.title = "实时清晰度：≥32 清晰，20–31 一般，<20 偏低。偏低时请拉远到 30–60cm、对准积木或换一个摄像头。";
+  }
+
+  function startSharpnessMonitor() {
+    stopSharpnessMonitor();
+    session.sharpnessTimer = setInterval(updateSharpnessBadge, 1500);
+    updateSharpnessBadge();
+  }
+
+  function stopSharpnessMonitor() {
+    if (session.sharpnessTimer) {
+      clearInterval(session.sharpnessTimer);
+      session.sharpnessTimer = null;
+    }
+    if (dom.sharpnessBadge) {
+      dom.sharpnessBadge.hidden = true;
+      dom.sharpnessBadge.textContent = "清晰度 -";
+    }
+  }
+
+  /*
+   * 板端 USB 摄像头取帧：连续采 3 帧选最清晰的一张，降低手抖/对焦呼吸/曝光
+   * 抖动带来的模糊。电脑端摄像头是浏览器实时流、且多为自动对焦，单帧通常够用。
+   */
+  async function captureBestFrame() {
+    const burstCount = cameraApi?.isOpenHarmony?.() ? 3 : 1;
+    const candidate = document.createElement("canvas");
+    let bestCanvas = null;
+    let bestScore = -1;
+    for (let index = 0; index < burstCount; index += 1) {
+      if (index > 0) {
+        setStatus(`正在连拍选清晰（${index + 1}/${burstCount}）…`);
+        await new Promise((resolve) => setTimeout(resolve, 620));
+      }
+      await cameraApi.captureInto(candidate);
+      const score = estimateSharpnessScore(candidate);
+      if (score > bestScore) {
+        bestScore = score;
+        if (!bestCanvas) bestCanvas = document.createElement("canvas");
+        bestCanvas.width = candidate.width;
+        bestCanvas.height = candidate.height;
+        bestCanvas.getContext("2d").drawImage(candidate, 0, 0);
+      }
+    }
+    return { canvas: bestCanvas || candidate, sharpness: bestScore, burstCount };
+  }
+
   async function captureFrame() {
     if (!session.camera || !cameraApi) {
       setStatus("请先打开摄像头。", true);
       return;
     }
     try {
-      const captured = await cameraApi.captureInto(session.sourceCanvas);
+      const best = await captureBestFrame();
+      session.sourceCanvas.width = best.canvas.width;
+      session.sourceCanvas.height = best.canvas.height;
+      session.sourceCanvas.getContext("2d").drawImage(best.canvas, 0, 0);
       // 注意：不能在这里再设置 session.sourceCanvas.width/height。
       // 按 Canvas 规范重新赋值 width/height 会清空画布内容，刚拍到的像素会被抹掉
       //（板端表现为预览和识别都变成黑图）。只重置识别结果状态。
@@ -308,18 +381,22 @@
       showSourcePreview();
       const capturedWidth = session.sourceCanvas.width;
       const capturedHeight = session.sourceCanvas.height;
-      const sharpness = estimateSharpnessScore(session.sourceCanvas);
+      const sharpness = best.sharpness;
       const blurry = sharpness > 0 && sharpness < 26;
       if (cameraApi?.isOpenHarmony?.()) {
-        console.log(`[vision-canvas] sharpness=${sharpness.toFixed(2)} size=${capturedWidth}x${capturedHeight} blurry=${blurry}`);
+        console.log(`[vision-canvas] sharpness=${sharpness.toFixed(2)} size=${capturedWidth}x${capturedHeight} burst=${best.burstCount} blurry=${blurry}`);
       }
       if (blurry) {
         setStatus(
-          `照片偏模糊（清晰度 ${sharpness.toFixed(0)} / 建议 ≥26）。固定焦距摄像头请拉远到 30–60cm 并对准积木，画面清晰后再拍。`,
+          `照片偏模糊（连拍 ${best.burstCount} 张，最清晰一张清晰度 ${sharpness.toFixed(0)} / 建议 ≥26）。` +
+            "固定焦距摄像头请拉远到 30–60cm 并对准积木；也可以点「相册选图」用手机拍的清晰照片识别（效果最接近电脑端）。",
           true
         );
       } else {
-        setStatus(`照片已获取（${capturedWidth}×${capturedHeight}）。可以开始识别，或重新取景再拍一次。`);
+        setStatus(
+          `照片已获取（${capturedWidth}×${capturedHeight}，连拍 ${best.burstCount} 张选最清晰，清晰度 ${sharpness.toFixed(0)}）。` +
+            "可以开始识别，或重新取景再拍一次。"
+        );
       }
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "拍照失败，请重试。", true);

@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>RISC-V 指令集可视化教学软件</title>
-    <link rel="stylesheet" href="./styles.css?v=a0536eaee5" />
+    <link rel="stylesheet" href="./styles.css?v=216a76a8fd" />
     <link rel="stylesheet" href="../app/openharmony-port.css" />
   </head>
   <body>
@@ -407,6 +407,7 @@
               </label>
               <button id="visionStartCameraBtn" type="button">打开摄像头</button>
               <button id="visionCaptureFrameBtn" class="primary" type="button" disabled>拍照</button>
+              <span id="visionSharpnessBadge" class="vision-sharpness" hidden>清晰度 -</span>
               <label class="file-button" title="从本地选择积木照片">
                 上传照片
                 <input id="visionImageInput" type="file" accept="image/*" />
@@ -485,6 +486,6 @@
     <script src="../app/src/vision-selftest.js?v=4a3f3c334e"></script>
     <script src="../app/openharmony-bridge.js"></script>
     <script src="../app/src/app.js?v=4ced441642"></script>
-    <script src="../app/src/vision-controller.js?v=61ef021cc7"></script>
+    <script src="../app/src/vision-controller.js?v=5e33ff4de4"></script>
   </body>
 </html>

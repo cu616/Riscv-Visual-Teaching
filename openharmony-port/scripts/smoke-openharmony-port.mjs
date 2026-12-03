@@ -194,6 +194,10 @@ const switchGuard = await readFile(join(appRoot, "src", "camera-source.js"), "ut
 if (!switchGuard.includes("helperFrameReadyTimeout")) {
   throw new Error("camera-source.js must wait for the first frame after switching cameras.");
 }
+const burstGuard = await readFile(join(appRoot, "src", "vision-controller.js"), "utf8");
+if (!burstGuard.includes("captureBestFrame") || !burstGuard.includes("visionSharpnessBadge")) {
+  throw new Error("vision-controller.js must keep burst capture and the live sharpness badge.");
+}
 const controllerGuard = await readFile(join(appRoot, "src", "vision-controller.js"), "utf8");
 if (!controllerGuard.includes("previousCameraId")) {
   throw new Error("vision-controller.js must restore the previous camera when a switch fails.");
