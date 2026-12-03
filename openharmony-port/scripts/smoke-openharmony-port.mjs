@@ -194,6 +194,14 @@ const switchGuard = await readFile(join(appRoot, "src", "camera-source.js"), "ut
 if (!switchGuard.includes("helperFrameReadyTimeout")) {
   throw new Error("camera-source.js must wait for the first frame after switching cameras.");
 }
+const enhanceGuard = await readFile(join(appRoot, "src", "vision-controller.js"), "utf8");
+if (!enhanceGuard.includes("analyzeWithEnhancement") || !enhanceGuard.includes("estimateBlockCoverage")) {
+  throw new Error("vision-controller.js must keep blur enhancement and block-coverage guidance.");
+}
+const visionGuard = await readFile(join(appRoot, "src", "vision.js"), "utf8");
+if (!visionGuard.includes("function sharpenCanvas")) {
+  throw new Error("vision.js must expose sharpenCanvas for blur enhancement.");
+}
 const burstGuard = await readFile(join(appRoot, "src", "vision-controller.js"), "utf8");
 if (!burstGuard.includes("captureBestFrame") || !burstGuard.includes("visionSharpnessBadge")) {
   throw new Error("vision-controller.js must keep burst capture and the live sharpness badge.");

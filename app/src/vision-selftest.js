@@ -173,6 +173,68 @@
     };
   }
 
+  /* 去模糊增强验证：把样例图缩到 1200 宽再人为模糊（模拟板端摄像头偏软），
+   * 对比普通识别与去模糊增强后的识别结果。 */
+  async function runBlurRecoverySelfTest(sourceCanvas, definitions) {
+    const width = 1200;
+    const height = Math.max(1, Math.round(sourceCanvas.height * (width / sourceCanvas.width)));
+    const base = document.createElement("canvas");
+    base.width = width;
+    base.height = height;
+    base.getContext("2d").drawImage(sourceCanvas, 0, 0, width, height);
+    const blurred = document.createElement("canvas");
+    blurred.width = width;
+    blurred.height = height;
+    const blurContext = blurred.getContext("2d");
+    if (typeof blurContext.filter === "string") {
+      blurContext.filter = "blur(1.5px)";
+      blurContext.drawImage(base, 0, 0);
+      blurContext.filter = "none";
+    } else {
+      const tiny = document.createElement("canvas");
+      tiny.width = Math.max(8, Math.round(width / 6));
+      tiny.height = Math.max(8, Math.round(height / 6));
+      tiny.getContext("2d").drawImage(base, 0, 0, tiny.width, tiny.height);
+      blurContext.drawImage(tiny, 0, 0, width, height);
+    }
+    const options = {
+      instructionDefinitions: definitions,
+      runOcr: true,
+      allowNetworkOcr: false,
+      maxAnalysisWidth: 960,
+      maxAnalysisHeight: 760,
+      skipAutoCrop: true
+    };
+    const summarize = (result) => {
+      const confidences = result.detections.map((item) => Number(item.confidence || 0)).filter((value) => value > 0);
+      return {
+        blocks: result.detections.length,
+        instructions: result.drafts.length,
+        avgConfidence: confidences.length
+          ? Number((confidences.reduce((a, b) => a + b, 0) / confidences.length).toFixed(2))
+          : 0,
+        program: result.drafts.map((draft) => ({
+          opcode: draft.opcode,
+          labelTag: draft.labelTag || "",
+          values: draft.values
+        }))
+      };
+    };
+    const blurStarted = Date.now();
+    const blurredResult = await window.RiscVVision.analyzeCanvas(blurred, options);
+    const blurMs = Date.now() - blurStarted;
+    const sharpenStarted = Date.now();
+    const sharpened = window.RiscVVision.sharpenCanvas(blurred, 1.0, 2);
+    const sharpenMs = Date.now() - sharpenStarted;
+    const enhancedResult = await window.RiscVVision.analyzeCanvas(sharpened, options);
+    return {
+      blurMs,
+      sharpenMs,
+      blurred: summarize(blurredResult),
+      enhanced: summarize(enhancedResult)
+    };
+  }
+
   async function runSelfTest(url = DEFAULT_SAMPLE(), options = {}) {
     try {
       const startedAt = Date.now();
@@ -201,6 +263,12 @@
       } catch (error) {
         farShot = { error: String(error) };
       }
+      let blurRecovery = null;
+      try {
+        blurRecovery = await runBlurRecoverySelfTest(canvas, definitions);
+      } catch (error) {
+        blurRecovery = { error: String(error) };
+      }
       const summary = {
         sample: url.startsWith("data:") ? "embedded-sample" : url,
         imageSize: `${canvas.width}x${canvas.height}`,
@@ -209,6 +277,7 @@
         blocks: result.detections.length,
         instructions: result.drafts.length,
         farShot,
+        blurRecovery,
         cropDebug: buildCropDebug(canvas, result),
         detections: result.detections.map((detection) => ({
           kind: detection.kind,

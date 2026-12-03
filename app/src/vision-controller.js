@@ -14,6 +14,7 @@
     startCamera: document.getElementById("visionStartCameraBtn"),
     captureFrame: document.getElementById("visionCaptureFrameBtn"),
     sharpnessBadge: document.getElementById("visionSharpnessBadge"),
+    coverageBadge: document.getElementById("visionCoverageBadge"),
     imageInput: document.getElementById("visionImageInput"),
     video: document.getElementById("visionVideo"),
     preview: document.getElementById("visionPreviewCanvas"),
@@ -37,7 +38,9 @@
     result: null,
     drafts: [],
     busy: false,
-    sharpnessTimer: null
+    sharpnessTimer: null,
+    lastCaptureSharpness: 0,
+    enhancedUsed: false
   };
 
   function init() {
@@ -303,26 +306,77 @@
    * 而不是拍完才发现模糊。阈值按 240px 采样宽度标定：
    * 电脑端参考照片约 33–36，清晰可用 ≥32，20–31 一般，<20 基本失焦。
    */
-  function updateSharpnessBadge() {
+  function updateLiveMetrics() {
     const badge = dom.sharpnessBadge;
-    if (!badge) return;
+    const coverageBadge = dom.coverageBadge;
     if (!session.camera || !dom.preview || dom.preview.hidden) {
-      badge.hidden = true;
+      if (badge) badge.hidden = true;
+      if (coverageBadge) coverageBadge.hidden = true;
       return;
     }
     const score = estimateSharpnessScore(dom.preview, 240);
-    badge.hidden = false;
-    badge.textContent = `清晰度 ${Math.round(score)}`;
-    badge.classList.toggle("good", score >= 32);
-    badge.classList.toggle("warn", score >= 20 && score < 32);
-    badge.classList.toggle("bad", score < 20);
-    badge.title = "实时清晰度：≥32 清晰，20–31 一般，<20 偏低。偏低时请拉远到 30–60cm、对准积木或换一个摄像头。";
+    if (badge) {
+      badge.hidden = false;
+      badge.textContent = `清晰度 ${Math.round(score)}`;
+      badge.classList.toggle("good", score >= 32);
+      badge.classList.toggle("warn", score >= 20 && score < 32);
+      badge.classList.toggle("bad", score < 20);
+      badge.title = "实时清晰度：≥32 清晰，20–31 一般，<20 偏低。偏低时请拉远到 30–60cm、对准积木或换一个摄像头。";
+    }
+    if (coverageBadge) {
+      const coverage = estimateBlockCoverage(dom.preview);
+      coverageBadge.hidden = false;
+      coverageBadge.textContent = `积木 ${Math.round(coverage)}%`;
+      const tooLittle = coverage < 8;
+      const tooMuch = coverage > 70;
+      coverageBadge.classList.toggle("good", coverage >= 8 && coverage <= 70);
+      coverageBadge.classList.toggle("warn", tooLittle || tooMuch);
+      coverageBadge.classList.remove("bad");
+      coverageBadge.title = tooLittle
+        ? "画面里彩色积木太少：请把摄像头对准积木并拉近，让整个程序占画面 15–60%。"
+        : tooMuch
+          ? "积木占画面太满：请拉远一点，让整个程序（含所有标签）完整入镜。"
+          : "积木区域占画面比例合适（建议 15–60%）。";
+    }
+  }
+
+  /*
+   * 粗略估计彩色积木在画面中的占比：缩到 160px 宽统计高饱和彩色像素。
+   * 用于提醒用户"对准积木/拉近/拉远"，不参与识别，开销很小。
+   */
+  function estimateBlockCoverage(canvas) {
+    if (!canvas?.width || !canvas?.height) return 0;
+    try {
+      const width = Math.min(160, canvas.width);
+      const scale = width / canvas.width;
+      const work = document.createElement("canvas");
+      work.width = Math.max(16, Math.round(width));
+      work.height = Math.max(16, Math.round(canvas.height * scale));
+      const context = work.getContext("2d", { willReadFrequently: true });
+      context.drawImage(canvas, 0, 0, work.width, work.height);
+      const image = context.getImageData(0, 0, work.width, work.height);
+      const data = image.data;
+      let colored = 0;
+      const total = work.width * work.height;
+      for (let offset = 0; offset < data.length; offset += 4) {
+        const red = data[offset];
+        const green = data[offset + 1];
+        const blue = data[offset + 2];
+        const high = Math.max(red, green, blue);
+        const low = Math.min(red, green, blue);
+        const saturation = high === 0 ? 0 : (high - low) / high;
+        if (high > 60 && saturation > 0.36) colored += 1;
+      }
+      return total ? (colored / total) * 100 : 0;
+    } catch {
+      return 0;
+    }
   }
 
   function startSharpnessMonitor() {
     stopSharpnessMonitor();
-    session.sharpnessTimer = setInterval(updateSharpnessBadge, 1500);
-    updateSharpnessBadge();
+    session.sharpnessTimer = setInterval(updateLiveMetrics, 1500);
+    updateLiveMetrics();
   }
 
   function stopSharpnessMonitor() {
@@ -333,6 +387,10 @@
     if (dom.sharpnessBadge) {
       dom.sharpnessBadge.hidden = true;
       dom.sharpnessBadge.textContent = "清晰度 -";
+    }
+    if (dom.coverageBadge) {
+      dom.coverageBadge.hidden = true;
+      dom.coverageBadge.textContent = "积木 -";
     }
   }
 
@@ -383,6 +441,8 @@
       const capturedHeight = session.sourceCanvas.height;
       const sharpness = best.sharpness;
       const blurry = sharpness > 0 && sharpness < 26;
+      session.lastCaptureSharpness = sharpness;
+      session.enhancedUsed = false;
       if (cameraApi?.isOpenHarmony?.()) {
         console.log(`[vision-canvas] sharpness=${sharpness.toFixed(2)} size=${capturedWidth}x${capturedHeight} burst=${best.burstCount} blurry=${blurry}`);
       }
@@ -437,6 +497,8 @@
       const height = Math.max(1, Math.round(image.naturalHeight * scale));
       setSourceSize(width, height);
       session.sourceCanvas.getContext("2d").drawImage(image, 0, 0, width, height);
+      session.lastCaptureSharpness = 0;
+      session.enhancedUsed = false;
       showSourcePreview();
       setStatus(`已载入 ${name || "积木照片"}，可以开始识别。`);
     } catch {
@@ -514,6 +576,41 @@
     dom.analyze.disabled = false;
   }
 
+  function scoreVisionResult(result) {
+    if (!result) return -Infinity;
+    const confidences = result.detections.map((item) => Number(item.confidence || 0)).filter((value) => value > 0);
+    const average = confidences.length ? confidences.reduce((a, b) => a + b, 0) / confidences.length : 0;
+    const matched = result.detections.filter((item) => item.templateMatched).length;
+    const unresolved = result.detections.filter((item) => !item.templateMatched && !item.unsupportedOpcode).length;
+    return result.drafts.length * 5 + matched * 1.5 + average * 3 - unresolved * 2 - result.warnings.length * 2;
+  }
+
+  async function analyzeWithEnhancement(analysisOptions) {
+    const first = await vision.analyzeCanvas(session.sourceCanvas, analysisOptions);
+    const weak = first.drafts.length === 0
+      || first.warnings.length > 0
+      || (!first.detections.length)
+      || first.detections.some((item) => !item.templateMatched && !item.unsupportedOpcode)
+      || (session.lastCaptureSharpness > 0 && session.lastCaptureSharpness < 26);
+    if (!weak) return first;
+    setStatus("识别置信度偏低，正在尝试去模糊增强后重试…");
+    const started = Date.now();
+    let enhanced = null;
+    try {
+      const sharpened = vision.sharpenCanvas(session.sourceCanvas, 1.0, 2);
+      enhanced = await vision.analyzeCanvas(sharpened, analysisOptions);
+    } catch (error) {
+      console.log(`[vision-enhance] sharpened pass failed: ${error}`);
+      return first;
+    }
+    if (cameraApi?.isOpenHarmony?.()) {
+      console.log(`[vision-enhance] cost=${Date.now() - started}ms first=${scoreVisionResult(first).toFixed(2)} enhanced=${scoreVisionResult(enhanced).toFixed(2)}`);
+    }
+    if (!enhanced || scoreVisionResult(enhanced) <= scoreVisionResult(first)) return first;
+    session.enhancedUsed = true;
+    return enhanced;
+  }
+
   async function analyzePhoto() {
     if (!session.sourceCanvas.width || session.busy) return;
     setBusy(true);
@@ -534,7 +631,7 @@
       const analysisMaxHeight = highResolution
         ? Math.max(Number(cameraConfig.analysisMaxHeight) || 680, 760)
         : cameraConfig.analysisMaxHeight;
-      const result = await vision.analyzeCanvas(session.sourceCanvas, {
+      const result = await analyzeWithEnhancement({
         runOcr: dom.ocrToggle.checked,
         allowNetworkOcr: cameraConfig.networkOcr !== false,
         instructionDefinitions: bridge.instructionDefinitions,
@@ -567,7 +664,7 @@
       } else if (warningCount) {
         status = `检测到 ${blockCount} 块积木，其中 ${warningCount} 条指令存在结构警示；可删除多余积木或直接导入。`;
       }
-      setStatus(status, result.missingInstructionRow || blockCount === 0 || errorCount > 0);
+      setStatus(status + (session.enhancedUsed ? "（已启用去模糊增强）" : ""), result.missingInstructionRow || blockCount === 0 || errorCount > 0);
     } catch (error) {
       dom.resultList.innerHTML = '<div class="vision-result-empty error">识别失败，请调整角度、光线或手动上传其他照片。</div>';
       setStatus(error instanceof Error ? error.message : "识别失败。", true);
