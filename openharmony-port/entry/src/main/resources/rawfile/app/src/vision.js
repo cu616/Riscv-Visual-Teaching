@@ -1361,6 +1361,28 @@
     return reliable ? { ...best, accepted: true } : null;
   }
 
+  /* 学习用裁切：统一缩到 180px 宽，既够签名匹配又控制内存（每张贴纸几十 KB -> 几 KB）。 */
+  function shrinkImageForLearning(image, maxWidth = 180) {
+    try {
+      if (!image || !image.width || !image.height) return null;
+      if (image.width <= maxWidth) return image;
+      const scale = maxWidth / image.width;
+      const width = Math.max(8, Math.round(maxWidth));
+      const height = Math.max(8, Math.round(image.height * scale));
+      const source = canvasFromImage(image);
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      context.imageSmoothingEnabled = true;
+      context.imageSmoothingQuality = "high";
+      context.drawImage(source, 0, 0, width, height);
+      return context.getImageData(0, 0, width, height);
+    } catch (error) {
+      return image;
+    }
+  }
+
   function canvasFromImage(image) {
     const canvas = document.createElement("canvas");
     canvas.width = image.width;
@@ -1579,11 +1601,11 @@
       }
     }
     if (!match.accepted && !match.unsupported) {
-      detection.learningImage = image;
+      detection.learningImage = shrinkImageForLearning(image);
       return false;
     }
     detection.suggestions = [];
-    detection.learningImage = null;
+    detection.learningImage = shrinkImageForLearning(image);
     detection.rawText = match.value;
     detection.confidence = match.confidence;
     detection.templateMatched = match.accepted;

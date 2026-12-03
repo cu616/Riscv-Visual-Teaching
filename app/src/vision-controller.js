@@ -956,6 +956,10 @@
     if (!draft) return;
     syncDraftFromRow(row, draft);
     if (!event.target.matches("[data-vision-opcode]")) {
+      const field = event.target.dataset?.visionField;
+      if (field && draft.fieldOperands) {
+        maybeLearnOperand(draft.fieldOperands[field], event.target.value);
+      }
       updateDraftCardValidation(row, draft);
       return;
     }
