@@ -1271,11 +1271,25 @@
    * 并保留前几个候选值，供 App 显示"可能是 x1"的一键修正。 */
   function retryStickerWithEnhancedCrops(image, detection, printed) {
     const candidates = [];
+    const votes = new Map();
+    const vote = (value, confidence) => {
+      if (!value) return;
+      const previous = votes.get(value) || { value, confidence: 0, count: 0 };
+      previous.count += 1;
+      previous.confidence = Math.max(previous.confidence, Number(confidence) || 0);
+      votes.set(value, previous);
+    };
     const collect = (match) => {
       if (!match) return;
-      if (Array.isArray(match.candidates)) candidates.push(...match.candidates);
+      if (Array.isArray(match.candidates)) {
+        for (const item of match.candidates) {
+          candidates.push(item);
+          vote(item.value, item.confidence);
+        }
+      }
       if (match.value && match.confidence >= 0.45) {
         candidates.push({ value: match.value, confidence: match.confidence });
+        vote(match.value, match.confidence);
       }
     };
     let accepted = null;
@@ -1321,7 +1335,7 @@
       .filter((item) => item.confidence >= 0.5)
       .sort((a, b) => b.confidence - a.confidence)
       .slice(0, 3);
-    return { accepted, candidates: ranked };
+    return { accepted, candidates: ranked, votes };
   }
 
   function matchPrintedDetection(sourceCanvas, analysis, detection, retryCrop = false) {
@@ -1394,6 +1408,17 @@
           match = enhanced.accepted;
         } else if (enhanced.candidates.length) {
           detection.suggestions = enhanced.candidates;
+          // 分层策略：候选足够可信时自动填入并标记"推定"，仍然可以手动改；
+          // 候选之间差距太小（例如 x1/x7 打平）则保留手动选择，避免猜错。
+          const ranked = enhanced.candidates;
+          const top = ranked[0];
+          const gap = top.confidence - (ranked[1]?.confidence || 0);
+          const consensus = (enhanced.votes?.get(top.value)?.count || 0) >= 2;
+          const trusted = top.confidence >= 0.78 || (top.confidence >= 0.70 && gap >= 0.06 && consensus);
+          if (top.value && trusted && String(top.value).trim()) {
+            match = { value: top.value, confidence: top.confidence, accepted: true, provisional: true };
+            detection.provisional = true;
+          }
         }
       }
     }
@@ -1402,6 +1427,7 @@
     detection.rawText = match.value;
     detection.confidence = match.confidence;
     detection.templateMatched = match.accepted;
+    detection.provisional = Boolean(match.provisional);
     detection.unsupportedOpcode = match.unsupported;
     detection.unresolvedPrintedText = false;
     normalizeDetection(detection);

@@ -645,6 +645,10 @@
       }
       session.result = result;
       session.drafts = result.drafts;
+      const provisionalCount = result.detections.filter((item) => item.provisional).length;
+      if (provisionalCount) {
+        result.warnings.push(`有 ${provisionalCount} 个参数由候选自动推定（已标记“推定”），请核对后再导入。`);
+      }
       drawResultPreview();
       renderWarnings(result.warnings);
       renderDrafts();
@@ -655,6 +659,9 @@
       const errorCount = groupedIssues.filter((group) => group.errors.length).length;
       const warningCount = groupedIssues.filter((group) => group.warnings.length).length;
       let status = `检测到 ${blockCount} 块积木，重建 ${instructionCount} 条指令。请核对后导入。`;
+      if (provisionalCount) {
+        status += ` 其中 ${provisionalCount} 个参数是自动推定的（标记“推定”）。`;
+      }
       if (result.missingInstructionRow) {
         status = "可能漏识别了一条指令。请确认所有积木标签清晰可见后重拍。";
       } else if (!instructionCount && blockCount) {
@@ -758,13 +765,17 @@
       ? draft.values[field]
       : draft.sequenceValues[fieldIndex] ?? "";
     const operand = draft.fieldOperands ? draft.fieldOperands[field] : null;
+    const provisional = Boolean(detected && operand && operand.provisional);
     const suggestions = !detected && operand && Array.isArray(operand.suggestions)
       ? operand.suggestions.filter((item) => item && item.value).slice(0, 3)
       : [];
+    const provisionalBadge = provisional
+      ? '<span class="vision-provisional-tag" title="由候选自动推定，请核对后再导入">推定</span>'
+      : "";
     if (kind === "label") {
       return `
-        <label class="${detected ? "" : "vision-field-missing"}">
-          ${escapeHtml(fieldDisplayName(field))}
+        <label class="${detected ? "" : "vision-field-missing"} ${provisional ? "vision-field-provisional" : ""}">
+          ${escapeHtml(fieldDisplayName(field))}${provisionalBadge}
           <select data-vision-field="${escapeHtml(field)}">${renderLabelOptions(detected)}</select>
           ${renderFieldSuggestions(field, suggestions)}
         </label>
@@ -773,8 +784,8 @@
     const type = kind === "immediate" ? "number" : "text";
     const placeholder = kind === "register" ? "x0～x31" : "整数";
     return `
-      <label class="${detected ? "" : "vision-field-missing"}">
-        ${escapeHtml(fieldDisplayName(field))}
+      <label class="${detected ? "" : "vision-field-missing"} ${provisional ? "vision-field-provisional" : ""}">
+        ${escapeHtml(fieldDisplayName(field))}${provisionalBadge}
         <input data-vision-field="${escapeHtml(field)}" type="${type}" value="${escapeHtml(detected)}" placeholder="${placeholder}" />
         ${renderFieldSuggestions(field, suggestions)}
       </label>
@@ -797,9 +808,10 @@
         ? operand.value
         : operand.rawText || "未识别";
       return `
-        <button class="vision-detected-block kind-${escapeHtml(operand.kind)}" data-vision-delete-operand="${operandIndex}" type="button" title="删除这个下挂积木">
+        <button class="vision-detected-block kind-${escapeHtml(operand.kind)} ${operand.provisional ? "is-provisional" : ""}" data-vision-delete-operand="${operandIndex}" type="button" title="${operand.provisional ? "由候选自动推定，请核对；点击 × 可删除后手动输入" : "删除这个下挂积木"}">
           <span>${escapeHtml(operandKindDisplayName(operand.kind))}</span>
           <strong>${escapeHtml(value)}</strong>
+          ${operand.provisional ? '<em class="vision-provisional-inline">推定</em>' : ""}
           <i aria-hidden="true">×</i>
         </button>
       `;

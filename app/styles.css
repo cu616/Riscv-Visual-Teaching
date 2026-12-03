@@ -4929,3 +4929,33 @@ body.vision-dialog-open {
 .vision-suggest-chip:hover {
   background: rgba(245, 158, 11, 0.22);
 }
+
+.vision-field-provisional > input,
+.vision-field-provisional > select {
+  border-color: #a855f7;
+  background: rgba(168, 85, 247, 0.06);
+}
+.vision-provisional-tag {
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(168, 85, 247, 0.16);
+  color: #7e22ce;
+  font-size: 11px;
+  font-weight: 600;
+  vertical-align: middle;
+}
+.vision-detected-block.is-provisional {
+  border-color: rgba(168, 85, 247, 0.6);
+  background: rgba(168, 85, 247, 0.08);
+}
+.vision-provisional-inline {
+  font-style: normal;
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(168, 85, 247, 0.18);
+  color: #7e22ce;
+  font-size: 10px;
+  font-weight: 600;
+}
