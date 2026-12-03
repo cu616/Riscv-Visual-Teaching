@@ -739,8 +739,8 @@
       <article class="vision-draft-card vision-category-${escapeHtml(draft.category)} ${errorText ? "has-error" : ""} ${warningText ? "has-warning" : ""}" data-vision-index="${index}">
         <div class="vision-draft-head">
           <span class="vision-draft-index">${index + 1}</span>
-          <label>
-            指令
+          <label class="${draft.opcodeProvisional ? "vision-field-provisional" : ""}">
+            指令${draft.opcodeProvisional ? '<span class="vision-provisional-tag" title="根据参数结构自动推定，请核对">推定</span>' : ""}
             <select data-vision-opcode>${options}</select>
           </label>
           <label class="vision-label-tag-field">
@@ -749,6 +749,7 @@
           </label>
           <button class="vision-delete-instruction" data-vision-delete-instruction type="button" title="删除这条识别指令">删除指令</button>
         </div>
+        ${renderOpcodeSuggestions(draft)}
         <div class="vision-draft-fields">
           ${fields.map((field, fieldIndex) => renderDraftField(draft, field, fieldIndex)).join("")}
         </div>
@@ -801,6 +802,20 @@
     return `<span class="vision-suggest-row"><span>未识别，可能是：</span>${buttons}</span>`;
   }
 
+  function renderOpcodeSuggestions(draft) {
+    if (draft.opcode && !draft.opcodeProvisional) return "";
+    const candidates = Array.isArray(draft.opcodeCandidates) ? draft.opcodeCandidates : [];
+    if (!candidates.length) return "";
+    // 结构推断出多个同结构候选（如 lw/sw、add/sub）时，仍列出可一键确认。
+    if (draft.opcode && !draft.opcodeProvisional) return "";
+    const buttons = candidates.map((opcode) => {
+      const matched = (draft.opcodeCandidates || []).includes(opcode);
+      const active = draft.opcode === opcode ? " is-active" : "";
+      return `<button type="button" class="vision-suggest-chip${active}" data-vision-opcode-suggest="${escapeHtml(opcode)}" title="根据参数结构推荐的指令">${escapeHtml(opcode.toUpperCase())}</button>`;
+    }).join("");
+    return `<div class="vision-opcode-suggest"><span>指令字母未读清，按参数结构可能是：</span>${buttons}</div>`;
+  }
+
   function renderDetectedOperands(draft) {
     const operands = draft.operands || [];
     const items = operands.map((operand, operandIndex) => {
@@ -828,6 +843,21 @@
     const row = event.target.closest("[data-vision-index]");
     if (!row) return;
     const draftIndex = Number(row.dataset.visionIndex);
+    const opcodeSuggestion = event.target.closest("[data-vision-opcode-suggest]");
+    if (opcodeSuggestion) {
+      const draft = session.drafts[draftIndex];
+      if (!draft) return;
+      syncDraftFromRow(row, draft);
+      draft.opcode = opcodeSuggestion.dataset.visionOpcodeSuggest || "";
+      draft.opcodeProvisional = false;
+      const definition = bridge.instructionDefinitions[draft.opcode];
+      draft.values = vision.mapFieldsFromOperands(definition?.fields || [], draft.operands).values;
+      validateDraft(draft);
+      renderDrafts();
+      updateApplyState();
+      setStatus(`已选择指令 ${String(draft.opcode).toUpperCase()}，请核对参数。`);
+      return;
+    }
     const suggestionButton = event.target.closest("[data-vision-suggest-field]");
     if (suggestionButton) {
       const draft = session.drafts[draftIndex];

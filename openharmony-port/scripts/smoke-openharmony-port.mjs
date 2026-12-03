@@ -194,6 +194,10 @@ const switchGuard = await readFile(join(appRoot, "src", "camera-source.js"), "ut
 if (!switchGuard.includes("helperFrameReadyTimeout")) {
   throw new Error("camera-source.js must wait for the first frame after switching cameras.");
 }
+const instructionGuard = await readFile(join(appRoot, "src", "vision.js"), "utf8");
+if (!instructionGuard.includes("instructionCategoryBank") || !instructionGuard.includes("opcodeCandidatesForStructure")) {
+  throw new Error("vision.js must keep category-restricted instruction matching and structure-based opcode candidates.");
+}
 const provisionalGuard = await readFile(join(appRoot, "src", "vision.js"), "utf8");
 if (!provisionalGuard.includes("provisional")) {
   throw new Error("vision.js must support provisional auto-fill for trusted candidates.");

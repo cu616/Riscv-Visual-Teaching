@@ -819,13 +819,21 @@
   }
 
   function selectOpcodeForOperands(instruction, operands, instructionDefinitions) {
-    if (instruction.unsupportedOpcode || instruction.unresolvedPrintedText) return "";
+    if (instruction.unsupportedOpcode) return "";
     const categoryCandidates = CATEGORY_OPCODES[instruction.category] || [];
     const recognized = instruction.value && categoryCandidates.includes(instruction.value)
       ? instruction.value
       : "";
     if (hasReliableInstructionText(instruction, recognized)) return recognized;
     if (recognized && definitionMatchesOperands(instructionDefinitions[recognized], operands)) return recognized;
+    // 指令字母没读清时，用"参数结构"救回：只有唯一结构匹配才自动定，
+    // 避免 beq/bne/blt 这种同结构指令乱猜；其余交给 UI 候选 + 人工确认。
+    const structurallyCompatible = categoryCandidates.filter((opcode) =>
+      definitionMatchesOperands(instructionDefinitions[opcode], operands));
+    if (!recognized && structurallyCompatible.length === 1) {
+      instruction.opcodeProvisional = true;
+      return structurallyCompatible[0];
+    }
     const ranked = categoryCandidates
       .map((opcode, index) => ({
         opcode,
@@ -833,7 +841,23 @@
         score: scoreDefinitionForOperands(instructionDefinitions[opcode], operands) + (opcode === recognized ? 1 : 0)
       }))
       .sort((left, right) => right.score - left.score || left.index - right.index);
+    // 指令字母完全没读清时按参数结构兜底（保持旧行为），但标记为"推定"，
+    // App 会显示紫色推定标记并允许随时改；有候选 chips 时也可直接点选。
+    if (!recognized) instruction.opcodeProvisional = true;
     return ranked[0]?.opcode || recognized || categoryCandidates[0] || "addi";
+  }
+
+  function opcodeCandidatesForStructure(instruction, operands, instructionDefinitions) {
+    const categoryCandidates = CATEGORY_OPCODES[instruction.category] || [];
+    const structured = categoryCandidates.filter((opcode) =>
+      definitionMatchesOperands(instructionDefinitions[opcode], operands));
+    const pool = structured.length ? structured : categoryCandidates;
+    const suggested = (instruction.suggestions || []).map((item) => item.value);
+    const ordered = [
+      ...suggested.filter((value) => pool.includes(value)),
+      ...pool.filter((value) => !suggested.includes(value))
+    ];
+    return [...new Set(ordered)].slice(0, 8);
   }
 
   function hasReliableInstructionText(instruction, recognized) {
@@ -914,6 +938,8 @@
 
       return {
         opcode,
+        opcodeProvisional: Boolean(instruction.opcodeProvisional),
+        opcodeCandidates: opcodeCandidatesForStructure(instruction, operands, instructionDefinitions),
         category: instruction.category,
         labelTag,
         definitionLabel,
@@ -1269,7 +1295,7 @@
 
   /* 单个标签第一次匹配失败时，用"锐化 / 2x 上采样 / 对比度拉伸"三种变体再试，
    * 并保留前几个候选值，供 App 显示"可能是 x1"的一键修正。 */
-  function retryStickerWithEnhancedCrops(image, detection, printed) {
+  function retryStickerWithEnhancedCrops(image, detection, printed, bank = undefined) {
     const candidates = [];
     const votes = new Map();
     const vote = (value, confidence) => {
@@ -1312,7 +1338,7 @@
       for (const variant of variants) {
         let match = null;
         try {
-          match = printed.match(variant, detection.kind, detection.category);
+          match = printed.match(variant, detection.kind, detection.category, bank);
         } catch (error) {
           continue;
         }
@@ -1338,6 +1364,15 @@
     return { accepted, candidates: ranked, votes };
   }
 
+  /* 指令积木颜色代表指令类别（arithmetic/memory/branch/jump），
+   * 先在"同类别模板"里匹配可以排除大量长相相近的其他指令，显著提升接受率。 */
+  function instructionCategoryBank(printed, category) {
+    if (!printed || !category) return null;
+    const samples = (printed.bank?.samples || global.RiscVPrintedLabelTemplates?.samples || [])
+      .filter((item) => item && item.kind === "instruction" && item.category === category);
+    return samples.length ? { samples } : null;
+  }
+
   function matchPrintedDetection(sourceCanvas, analysis, detection, retryCrop = false) {
     const printed = global.RiscVPrintedLabels;
     if (!printed || !detection.stickerRect) return false;
@@ -1350,6 +1385,14 @@
     const image = readCrop(sticker);
     let leveledImage;
     let match = printed.match(image, detection.kind, detection.category);
+    if (detection.kind === "instruction" && !match.accepted && !match.unsupported) {
+      const categoryBank = instructionCategoryBank(printed, detection.category);
+      if (categoryBank) {
+        const restricted = printed.match(image, detection.kind, detection.category, categoryBank);
+        if (restricted.accepted || restricted.unsupported) match = restricted;
+        else if (restricted.confidence > (match.confidence || 0)) match = restricted;
+      }
+    }
     if (analysis.coolLight && !match.accepted && !match.unsupported) {
       leveledImage = levelStickerPaper(image);
       const leveled = printed.match(leveledImage, detection.kind, detection.category);
@@ -1401,7 +1444,22 @@
     if (!match.accepted && !match.unsupported) {
       const cheap = (match.candidates || []).filter((item) => item && item.value && item.confidence >= 0.5);
       if (cheap.length) detection.suggestions = cheap.slice(0, 3);
-      // 指令积木（opcode）匹配成本最高，跳过增强重试，优先靠人工修正。
+      if (detection.kind === "instruction") {
+        // 指令：只在同类别小模板集里做一次增强重试，成本低且更不容易被相近指令干扰。
+        const categoryBank = instructionCategoryBank(printed, detection.category);
+        if (categoryBank && enhancedRetryBudget > 0) {
+          enhancedRetryBudget -= 1;
+          const enhanced = retryStickerWithEnhancedCrops(image, detection, printed, categoryBank);
+          if (enhanced.accepted) {
+            match = enhanced.accepted;
+          } else if (enhanced.candidates.length) {
+            const categoryCandidates = CATEGORY_OPCODES[detection.category] || [];
+            detection.suggestions = enhanced.candidates
+              .filter((item) => !categoryCandidates.length || categoryCandidates.includes(item.value))
+              .slice(0, 4);
+          }
+        }
+      }
       if (detection.kind !== "instruction") {
         const enhanced = retryStickerWithEnhancedCrops(image, detection, printed);
         if (enhanced.accepted) {
