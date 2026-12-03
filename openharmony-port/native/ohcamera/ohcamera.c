@@ -73,7 +73,7 @@ typedef int oh_socket_t;
 #define OH_PID() ((long)getpid())
 #endif
 
-#define OHCAM_VERSION "1.0.0"
+#define OHCAM_VERSION "1.1.0"
 #define OHCAM_MAX_BUFFERS 4
 #define OHCAM_MAX_DEVICES 32
 #define OHCAM_MAX_REQUEST 8192
@@ -136,6 +136,7 @@ typedef struct {
   const char *format;
   const char *fake_jpeg_path;
   int fake_rgba;
+  int focus_auto;
 } oh_config_t;
 
 #if defined(__GNUC__)
@@ -156,6 +157,65 @@ static void log_verbose(const oh_config_t *config, const char *message) {
   if (config->verbose) log_message(message);
 }
 
+/* ------------------------------------------------------------------ */
+/* ioctl with timeout                                                  */
+/* ------------------------------------------------------------------ */
+
+/* 部分 UVC 摄像头（实测 DSA / Q8 两款）在部分 VIDIOC 请求上会卡死
+ * （USB 控制传输无响应），直接 ioctl 会让 helper/probe 永久挂起。
+ * 这里用 SIGALRM 打断阻塞中的 ioctl，超时后返回 ETIMEDOUT。 */
+#ifndef _WIN32
+static volatile sig_atomic_t g_ioctl_alarm_hit = 0;
+
+static void on_ioctl_alarm(int signal_number) {
+  (void)signal_number;
+  g_ioctl_alarm_hit = 1;
+}
+
+static int ioctl_timeout(int fd, unsigned long request, void *argument, unsigned int seconds) {
+  struct sigaction action;
+  struct sigaction previous;
+  int result;
+  memset(&action, 0, sizeof(action));
+  action.sa_handler = on_ioctl_alarm;
+  sigemptyset(&action.sa_mask);
+  action.sa_flags = 0; /* 不加 SA_RESTART，让 SIGALRM 打断 ioctl */
+  if (sigaction(SIGALRM, &action, &previous) != 0) {
+    return ioctl(fd, request, argument);
+  }
+  g_ioctl_alarm_hit = 0;
+  alarm(seconds);
+  result = ioctl(fd, request, argument);
+  alarm(0);
+  sigaction(SIGALRM, &previous, NULL);
+  if (result < 0 && g_ioctl_alarm_hit) {
+    errno = ETIMEDOUT;
+  }
+  return result;
+}
+#define OH_IOCTL(fd, request, argument, seconds) ioctl_timeout((fd), (request), (argument), (seconds))
+#else
+#define OH_IOCTL(fd, request, argument, seconds) ioctl((fd), (request), (argument))
+#endif
+
+#ifndef _WIN32
+#ifndef V4L2_CID_FOCUS_AUTO
+#define V4L2_CID_FOCUS_AUTO (V4L2_CID_CAMERA_CLASS_BASE + 12)
+#endif
+static int set_v4l2_control_timeout(int fd, uint32_t control_id, int32_t value, unsigned int seconds) {
+  struct v4l2_control control;
+  memset(&control, 0, sizeof(control));
+  control.id = control_id;
+  control.value = value;
+  return OH_IOCTL(fd, VIDIOC_S_CTRL, &control, seconds);
+}
+#else
+static int set_v4l2_control_timeout(int fd, uint32_t control_id, int32_t value, unsigned int seconds) {
+  (void)fd; (void)control_id; (void)value; (void)seconds;
+  return -1;
+}
+#endif
+
 static void print_usage(void) {
   printf(
     "ohcamera %s - OpenHarmony USB camera companion service (V4L2 -> local HTTP)\n"
@@ -168,10 +228,11 @@ static void print_usage(void) {
     "  --port N                 HTTP port (default 8555)\n"
     "  --bind ADDR              listen address (default 127.0.0.1)\n"
     "  --bind-any               listen on 0.0.0.0 instead of 127.0.0.1\n"
-    "  --width N                requested width (default 1280)\n"
-    "  --height N               requested height (default 720)\n"
+    "  --width N                requested width (default 0: auto, prefers 1920x1080)\n"
+    "  --height N               requested height (default 0: auto)\n"
     "  --fps N                  requested frame rate (default 15)\n"
     "  --format auto|mjpg|yuyv  capture format (default auto: prefer MJPG)\n"
+    "  --no-focus-auto          do not enable continuous autofocus\n"
     "  --list-devices           list /dev/video* devices\n"
     "  --probe                  print device capabilities\n"
     "  --json                   machine readable --probe output\n"
@@ -325,9 +386,17 @@ static int pick_capture_device(char *output, size_t capacity) {
     if (fd < 0) continue;
     if (g_debug_verbose) fprintf(stderr, "[detect] opened %s\n", path);
     memset(&capability, 0, sizeof(capability));
-    if (ioctl(fd, VIDIOC_QUERYCAP, &capability) < 0 || !(capability.capabilities & V4L2_CAP_VIDEO_CAPTURE)) {
+    if (OH_IOCTL(fd, VIDIOC_QUERYCAP, &capability, 1) < 0 || !(capability.capabilities & V4L2_CAP_VIDEO_CAPTURE)) {
       close(fd);
       continue;
+    }
+    {
+      /* 拔掉摄像头后 /dev/videoN 节点可能残留：用带超时的 G_FMT 验证节点是否真的可用，
+       * 这样自动选择不会锁死在已失效的旧摄像头上。 */
+      struct v4l2_format probe_format;
+      memset(&probe_format, 0, sizeof(probe_format));
+      probe_format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+      if (OH_IOCTL(fd, VIDIOC_G_FMT, &probe_format, 1) < 0) score -= 4;
     }
     close(fd);
     if (strcmp((const char *)capability.driver, "uvcvideo") == 0) score += 2;
@@ -377,7 +446,7 @@ static int camera_open_device(oh_camera_t *camera, const oh_config_t *config) {
   }
   camera->fd = fd;
   memset(&capability, 0, sizeof(capability));
-  if (ioctl(fd, VIDIOC_QUERYCAP, &capability) < 0) {
+  if (OH_IOCTL(fd, VIDIOC_QUERYCAP, &capability, 2) < 0) {
     log_message("VIDIOC_QUERYCAP failed: this is not a V4L2 capture device.");
     close(fd);
     camera->fd = -1;
@@ -398,17 +467,42 @@ static int camera_open_device(oh_camera_t *camera, const oh_config_t *config) {
 
   memset(&format_request, 0, sizeof(format_request));
   format_request.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-  format_request.fmt.pix.width = config->width ? config->width : 1280;
-  format_request.fmt.pix.height = config->height ? config->height : 720;
   format_request.fmt.pix.pixelformat = V4L2_PIX_FMT_MJPEG;
   format_request.fmt.pix.field = V4L2_FIELD_ANY;
   if (config->format && strcmp(config->format, "yuyv") == 0) {
     format_request.fmt.pix.pixelformat = V4L2_PIX_FMT_YUYV;
   }
-  if (ioctl(fd, VIDIOC_S_FMT, &format_request) < 0) {
-    format_request.fmt.pix.pixelformat =
-      (format_request.fmt.pix.pixelformat == V4L2_PIX_FMT_MJPEG) ? V4L2_PIX_FMT_YUYV : V4L2_PIX_FMT_MJPEG;
-    if (ioctl(fd, VIDIOC_S_FMT, &format_request) < 0) {
+  /* 分辨率自适应：指定了 --width/--height 就用指定的；否则从大往小尝试，
+   * 取摄像头实际支持的最大分辨率（分辨率越高，打印标签越清晰、识别越准）。 */
+  {
+    static const uint32_t candidate_sizes[][2] = {
+      { 1920, 1080 }, { 1600, 1200 }, { 1280, 720 }, { 1024, 768 }, { 640, 480 }, { 640, 360 }, { 320, 240 }
+    };
+    int candidate_count = (int)(sizeof(candidate_sizes) / sizeof(candidate_sizes[0]));
+    int candidate_index;
+    int format_ok = 0;
+    if (config->width > 0 && config->height > 0) {
+      format_request.fmt.pix.width = config->width;
+      format_request.fmt.pix.height = config->height;
+      if (OH_IOCTL(fd, VIDIOC_S_FMT, &format_request, 3) == 0) format_ok = 1;
+    } else {
+      for (candidate_index = 0; candidate_index < candidate_count; candidate_index += 1) {
+        format_request.fmt.pix.width = candidate_sizes[candidate_index][0];
+        format_request.fmt.pix.height = candidate_sizes[candidate_index][1];
+        if (OH_IOCTL(fd, VIDIOC_S_FMT, &format_request, 3) == 0) {
+          format_ok = 1;
+          break;
+        }
+      }
+    }
+    if (!format_ok) {
+      format_request.fmt.pix.pixelformat =
+        (format_request.fmt.pix.pixelformat == V4L2_PIX_FMT_MJPEG) ? V4L2_PIX_FMT_YUYV : V4L2_PIX_FMT_MJPEG;
+      format_request.fmt.pix.width = 0;
+      format_request.fmt.pix.height = 0;
+      if (OH_IOCTL(fd, VIDIOC_S_FMT, &format_request, 3) == 0) format_ok = 1;
+    }
+    if (!format_ok) {
       log_message("VIDIOC_S_FMT failed: device supports neither MJPG nor YUYV capture.");
       close(fd);
       camera->fd = -1;
@@ -430,13 +524,21 @@ static int camera_open_device(oh_camera_t *camera, const oh_config_t *config) {
     parameters.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     parameters.parm.capture.timeperframe.numerator = 1;
     parameters.parm.capture.timeperframe.denominator = config->fps;
-    if (ioctl(fd, VIDIOC_S_PARM, &parameters) == 0) {
+    if (OH_IOCTL(fd, VIDIOC_S_PARM, &parameters, 2) == 0) {
       uint32_t denominator = parameters.parm.capture.timeperframe.denominator;
       uint32_t numerator = parameters.parm.capture.timeperframe.numerator;
       if (numerator) camera->actual_fps = denominator / numerator;
     }
   }
   camera->requested_fps = config->fps;
+  /* 自动对焦：UVC 摄像头常见失焦会让打印标签识别明显变差，默认开启连续自动对焦。 */
+  if (config->focus_auto) {
+    if (set_v4l2_control_timeout(fd, V4L2_CID_FOCUS_AUTO, 1, 2) == 0) {
+      log_verbose(config, "continuous autofocus enabled");
+    } else {
+      log_verbose(config, "camera does not expose V4L2_CID_FOCUS_AUTO (or the control call timed out)");
+    }
+  }
   camera->latest = (unsigned char *)malloc((size_t)camera->sizeimage + 16);
   if (!camera->latest) {
     log_message("out of memory while allocating the frame buffer.");
@@ -455,7 +557,7 @@ static int camera_start_streaming(oh_camera_t *camera) {
   request.count = OHCAM_MAX_BUFFERS;
   request.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
   request.memory = V4L2_MEMORY_MMAP;
-  if (ioctl(camera->fd, VIDIOC_REQBUFS, &request) < 0 || request.count < 2) {
+  if (OH_IOCTL(camera->fd, VIDIOC_REQBUFS, &request, 3) < 0 || request.count < 2) {
     log_message("VIDIOC_REQBUFS failed: cannot allocate video buffers.");
     return -1;
   }
@@ -466,7 +568,7 @@ static int camera_start_streaming(oh_camera_t *camera) {
     buffer.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     buffer.memory = V4L2_MEMORY_MMAP;
     buffer.index = index;
-    if (ioctl(camera->fd, VIDIOC_QUERYBUF, &buffer) < 0) {
+    if (OH_IOCTL(camera->fd, VIDIOC_QUERYBUF, &buffer, 2) < 0) {
       log_message("VIDIOC_QUERYBUF failed.");
       return -1;
     }
@@ -478,12 +580,12 @@ static int camera_start_streaming(oh_camera_t *camera) {
       log_message("mmap for video buffers failed.");
       return -1;
     }
-    if (ioctl(camera->fd, VIDIOC_QBUF, &buffer) < 0) {
+    if (OH_IOCTL(camera->fd, VIDIOC_QBUF, &buffer, 2) < 0) {
       log_message("VIDIOC_QBUF failed.");
       return -1;
     }
   }
-  if (ioctl(camera->fd, VIDIOC_STREAMON, &type) < 0) {
+  if (OH_IOCTL(camera->fd, VIDIOC_STREAMON, &type, 3) < 0) {
     log_message("VIDIOC_STREAMON failed: cannot start streaming.");
     return -1;
   }
@@ -581,7 +683,7 @@ static void list_devices_text(void) {
     fd = open(path, O_RDWR | O_NONBLOCK, 0);
     if (fd < 0) continue;
     memset(&capability, 0, sizeof(capability));
-    if (ioctl(fd, VIDIOC_QUERYCAP, &capability) == 0) {
+    if (OH_IOCTL(fd, VIDIOC_QUERYCAP, &capability, 1) == 0) {
       printf("%s  driver=%s card=\"%s\" bus=%s caps=0x%08x%s\n",
              path, (const char *)capability.driver, (const char *)capability.card,
              (const char *)capability.bus_info, capability.capabilities,
@@ -605,7 +707,7 @@ static void probe_device_text(const char *path) {
     return;
   }
   memset(&capability, 0, sizeof(capability));
-  if (ioctl(fd, VIDIOC_QUERYCAP, &capability) < 0) {
+  if (OH_IOCTL(fd, VIDIOC_QUERYCAP, &capability, 2) < 0) {
     printf("%s is not a V4L2 device.\n", path);
     close(fd);
     return;
@@ -617,13 +719,24 @@ static void probe_device_text(const char *path) {
   printf("caps   : 0x%08x%s\n", capability.capabilities,
          (capability.capabilities & V4L2_CAP_VIDEO_CAPTURE) ? " (video capture)" : "");
   printf("formats:\n");
-  for (fmtdesc.index = 0; fmtdesc.index < 16; fmtdesc.index += 1) {
-    memset(&fmtdesc, 0, sizeof(fmtdesc));
-    fmtdesc.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-    if (ioctl(fd, VIDIOC_ENUM_FMT, &fmtdesc) < 0) break;
-    printf("  - %s (%c%c%c%c)\n", (const char *)fmtdesc.description,
-           (char)(fmtdesc.pixelformat & 0x7f), (char)((fmtdesc.pixelformat >> 8) & 0x7f),
-           (char)((fmtdesc.pixelformat >> 16) & 0x7f), (char)((fmtdesc.pixelformat >> 24) & 0x7f));
+  {
+    uint32_t previous_format = 0;
+    for (fmtdesc.index = 0; fmtdesc.index < 8; fmtdesc.index += 1) {
+      memset(&fmtdesc, 0, sizeof(fmtdesc));
+      fmtdesc.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+      if (OH_IOCTL(fd, VIDIOC_ENUM_FMT, &fmtdesc, 2) < 0) {
+        if (errno == ETIMEDOUT) {
+          printf("  (format enumeration timed out; camera does not answer VIDIOC_ENUM_FMT)\n");
+        }
+        break;
+      }
+      /* 部分 UVC 摄像头（实测 Q8）对任意 index 都返回同一个格式，需要去重。 */
+      if (fmtdesc.index > 0 && fmtdesc.pixelformat == previous_format) break;
+      previous_format = fmtdesc.pixelformat;
+      printf("  - %s (%c%c%c%c)\n", (const char *)fmtdesc.description,
+             (char)(fmtdesc.pixelformat & 0x7f), (char)((fmtdesc.pixelformat >> 8) & 0x7f),
+             (char)((fmtdesc.pixelformat >> 16) & 0x7f), (char)((fmtdesc.pixelformat >> 24) & 0x7f));
+    }
   }
   close(fd);
 }
@@ -639,7 +752,7 @@ static void probe_device_json(const char *path) {
     return;
   }
   memset(&capability, 0, sizeof(capability));
-  if (ioctl(fd, VIDIOC_QUERYCAP, &capability) < 0) {
+  if (OH_IOCTL(fd, VIDIOC_QUERYCAP, &capability, 2) < 0) {
     printf("{\"device\":\"%s\",\"ok\":false,\"error\":\"not a v4l2 device\"}\n", path);
     close(fd);
     return;
@@ -649,17 +762,22 @@ static void probe_device_json(const char *path) {
   json_escape((const char *)capability.bus_info, bus, sizeof(bus));
   printf("{\"device\":\"%s\",\"ok\":true,\"driver\":\"%s\",\"card\":\"%s\",\"bus\":\"%s\",\"capabilities\":%u,\"formats\":[",
          path, driver, card, bus, capability.capabilities);
-  for (fmtdesc.index = 0; fmtdesc.index < 16; fmtdesc.index += 1) {
+  {
+  uint32_t previous_format = 0;
+  for (fmtdesc.index = 0; fmtdesc.index < 8; fmtdesc.index += 1) {
     char description[128];
     memset(&fmtdesc, 0, sizeof(fmtdesc));
     fmtdesc.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-    if (ioctl(fd, VIDIOC_ENUM_FMT, &fmtdesc) < 0) break;
+    if (OH_IOCTL(fd, VIDIOC_ENUM_FMT, &fmtdesc, 2) < 0) break;
+    if (fmtdesc.index > 0 && fmtdesc.pixelformat == previous_format) break;
+    previous_format = fmtdesc.pixelformat;
     json_escape((const char *)fmtdesc.description, description, sizeof(description));
     printf("%s{\"fourcc\":\"%c%c%c%c\",\"description\":\"%s\"}", first ? "" : ",",
            (char)(fmtdesc.pixelformat & 0x7f), (char)((fmtdesc.pixelformat >> 8) & 0x7f),
            (char)((fmtdesc.pixelformat >> 16) & 0x7f), (char)((fmtdesc.pixelformat >> 24) & 0x7f),
            description);
     first = 0;
+  }
   }
   printf("]}\n");
   close(fd);
@@ -881,12 +999,14 @@ static void http_serve_info(oh_socket_t client, oh_source_t *source) {
   char extra[128];
   char device[256];
   char driver[128];
+  char card[256];
   json_escape(source_device_name(source), device, sizeof(device));
   json_escape(source->kind == 0 ? source->camera.driver : "fake", driver, sizeof(driver));
+  json_escape(source->kind == 0 ? source->camera.card : "fake", card, sizeof(card));
   snprintf(body, sizeof(body),
-           "{\"ok\":true,\"version\":\"%s\",\"device\":\"%s\",\"driver\":\"%s\",\"width\":%u,\"height\":%u,"
+           "{\"ok\":true,\"version\":\"%s\",\"device\":\"%s\",\"driver\":\"%s\",\"card\":\"%s\",\"width\":%u,\"height\":%u,"
            "\"format\":\"%s\",\"fps\":%u,\"frames\":%lu,\"uptimeMs\":%llu,\"pid\":%ld}",
-           OHCAM_VERSION, device, driver, source_width(source), source_height(source),
+           OHCAM_VERSION, device, driver, card, source_width(source), source_height(source),
            source_format_name(source),
            source->kind == 0 ? source->camera.actual_fps : 0,
            source_frames(source), now_millis(), OH_PID());
@@ -1034,6 +1154,11 @@ static int run_server(oh_source_t *source, const oh_config_t *config) {
   struct sockaddr_in address;
   int reuse = 1;
   int handled_requests = 0;
+#ifndef _WIN32
+  unsigned long long last_frame_millis = now_millis();
+  unsigned long long last_frame_count = 0;
+  const unsigned long long frame_stall_timeout = 8000;
+#endif
 #ifdef _WIN32
   WSADATA wsa_data;
   if (WSAStartup(MAKEWORD(2, 2), &wsa_data) != 0) {
@@ -1091,6 +1216,33 @@ static int run_server(oh_source_t *source, const oh_config_t *config) {
     }
     if (ready == 0) {
       if (config->exit_after_requests > 0 && handled_requests >= config->exit_after_requests) break;
+#ifndef _WIN32
+      /* 摄像头被拔掉/换相机/画面卡死时自动重新打开，不需要重启 helper。 */
+      if (source->kind == 0) {
+        unsigned long long now = now_millis();
+        unsigned long long frames = source_frames(source);
+        if (frames != last_frame_count) {
+          last_frame_count = frames;
+          last_frame_millis = now;
+        } else if (now - last_frame_millis > frame_stall_timeout) {
+          log_message("camera frames stalled for 8s, reopening the camera...");
+          camera_close(&source->camera);
+          if (camera_open_device(&source->camera, config) == 0 && camera_start_streaming(&source->camera) == 0) {
+            int warmup = 0;
+            while (warmup < 100 && !source->camera.has_frame) {
+              camera_drain(&source->camera);
+              oh_sleep_ms(20);
+              warmup += 1;
+            }
+            log_message("camera reopened successfully");
+          } else {
+            log_message("camera reopen failed; retrying in 8s");
+          }
+          last_frame_millis = now_millis();
+          last_frame_count = 0;
+        }
+      }
+#endif
       continue;
     }
 #ifndef _WIN32
@@ -1173,8 +1325,9 @@ int main(int argc, char **argv) {
   memset(&config, 0, sizeof(config));
   config.port = 8555;
   config.bind_loopback = 1;
-  config.width = 1280;
-  config.height = 720;
+  config.width = 0;
+  config.height = 0;
+  config.focus_auto = 1;
   config.fps = 15;
   config.device = "auto";
   config.format = "auto";
@@ -1219,6 +1372,8 @@ int main(int argc, char **argv) {
       config.exit_after_requests = atoi(argv[++index]);
     } else if (strcmp(arg, "--json") == 0) {
       config.json = 1;
+    } else if (strcmp(arg, "--no-focus-auto") == 0) {
+      config.focus_auto = 0;
     } else if (strcmp(arg, "--verbose") == 0) {
       config.verbose = 1;
       g_debug_verbose = 1;

@@ -73,12 +73,14 @@ function Test-HelperRunning($hdc, $target) {
 }
 
 function Stop-Helper($hdc, $target) {
-  for ($attempt = 0; $attempt -lt 5; $attempt += 1) {
-    $pids = Test-HelperRunning $hdc $target
-    if (-not $pids) { return }
-    Invoke-HdcShell $hdc $target "kill -9 $pids" | Out-Null
-    Start-Sleep -Milliseconds 300
+  # pkill by name is more reliable than pidof on this image (pidof output can be
+  # empty/truncated during hdc USB resets, leaving the old helper holding the port).
+  for ($attempt = 0; $attempt -lt 12; $attempt += 1) {
+    $state = Invoke-HdcShell $hdc $target "pkill -9 -f ohcamera >/dev/null 2>&1; sleep 0.3; if pidof ohcamera >/dev/null 2>&1; then echo running; else echo stopped; fi"
+    if ($state -match "stopped") { return $true }
+    Start-Sleep -Milliseconds 400
   }
+  return $false
 }
 
 $hdc = Find-Hdc
@@ -141,7 +143,11 @@ $running = Test-HelperRunning $hdc $target
 if (-not $running) {
   # some minimal images have no nohup; retry with a plain background command
   Invoke-HdcShell $hdc $target "$RemotePath $startArgs > /data/local/tmp/ohcamera.log 2>&1 &" | Out-Null
-  Start-Sleep -Seconds 1
+  Start-Sleep -Seconds 2
+  $running = Test-HelperRunning $hdc $target
+}
+if (-not $running) {
+  Start-Sleep -Seconds 2
   $running = Test-HelperRunning $hdc $target
 }
 if ($running) {

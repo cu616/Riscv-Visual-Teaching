@@ -24,6 +24,7 @@
     resultList: document.getElementById("visionResultList"),
     apply: document.getElementById("visionApplyBtn"),
     diagnose: document.getElementById("visionDiagnoseBtn"),
+    refreshCameras: document.getElementById("visionRefreshCamerasBtn"),
     diagnosticsPanel: document.getElementById("visionDiagnosticsPanel"),
     diagnosticsText: document.getElementById("visionDiagnosticsText")
   };
@@ -68,6 +69,15 @@
     dom.analyze?.addEventListener("click", analyzePhoto);
     dom.apply?.addEventListener("click", applyResult);
     dom.diagnose?.addEventListener("click", runCameraDiagnostics);
+    dom.refreshCameras?.addEventListener("click", async () => {
+      setStatus("正在重新探测摄像头…");
+      await refreshCameraList();
+      if (!dom.cameraSelect.value) {
+        setStatus("仍然没有发现摄像头。请在电脑上运行 npm run oh:board:up 拉起板端 helper 后，再点“重新探测”。", true);
+      } else {
+        setStatus("已发现摄像头，请选择并打开。");
+      }
+    });
     dom.resultList?.addEventListener("click", handleResultClick);
     dom.resultList?.addEventListener("change", handleResultChange);
     dom.resultList?.addEventListener("input", handleResultInput);
@@ -178,6 +188,49 @@
     if (dom.startCamera) dom.startCamera.textContent = "打开摄像头";
   }
 
+  /*
+   * 粗略估计照片清晰度：缩到 480px 宽灰度图后计算 4 邻域拉普拉斯方差。
+   * 固定焦距摄像头（如 Q8）离得太近时会明显失焦，打印标签模板匹配会大幅变差，
+   * 所以拍照后先给出可操作的提示，而不是等识别结果不对再猜。
+   */
+  function estimateSharpnessScore(canvas) {
+    if (!canvas?.width || !canvas?.height) return 0;
+    try {
+      const targetWidth = Math.min(480, canvas.width);
+      const scale = targetWidth / canvas.width;
+      const work = document.createElement("canvas");
+      work.width = Math.max(16, Math.round(targetWidth));
+      work.height = Math.max(16, Math.round(canvas.height * scale));
+      const context = work.getContext("2d", { willReadFrequently: true });
+      context.drawImage(canvas, 0, 0, work.width, work.height);
+      const image = context.getImageData(0, 0, work.width, work.height);
+      const width = work.width;
+      const height = work.height;
+      const gray = new Float32Array(width * height);
+      for (let i = 0; i < gray.length; i += 1) {
+        const offset = i * 4;
+        gray[i] = 0.299 * image.data[offset] + 0.587 * image.data[offset + 1] + 0.114 * image.data[offset + 2];
+      }
+      let sum = 0;
+      let sumSquares = 0;
+      let count = 0;
+      for (let y = 1; y < height - 1; y += 1) {
+        for (let x = 1; x < width - 1; x += 1) {
+          const index = y * width + x;
+          const laplacian = 4 * gray[index] - gray[index - 1] - gray[index + 1] - gray[index - width] - gray[index + width];
+          sum += laplacian;
+          sumSquares += laplacian * laplacian;
+          count += 1;
+        }
+      }
+      if (!count) return 0;
+      const mean = sum / count;
+      return Math.sqrt(Math.max(0, sumSquares / count - mean * mean));
+    } catch {
+      return 0;
+    }
+  }
+
   async function captureFrame() {
     if (!session.camera || !cameraApi) {
       setStatus("请先打开摄像头。", true);
@@ -191,7 +244,21 @@
       resetAnalysisResult();
       logCanvasStats("capture", session.sourceCanvas);
       showSourcePreview();
-      setStatus("照片已获取。可以开始识别，或重新取景再拍一次。");
+      const capturedWidth = session.sourceCanvas.width;
+      const capturedHeight = session.sourceCanvas.height;
+      const sharpness = estimateSharpnessScore(session.sourceCanvas);
+      const blurry = sharpness > 0 && sharpness < 26;
+      if (cameraApi?.isOpenHarmony?.()) {
+        console.log(`[vision-canvas] sharpness=${sharpness.toFixed(2)} size=${capturedWidth}x${capturedHeight} blurry=${blurry}`);
+      }
+      if (blurry) {
+        setStatus(
+          `照片偏模糊（清晰度 ${sharpness.toFixed(0)} / 建议 ≥26）。固定焦距摄像头请拉远到 30–60cm 并对准积木，画面清晰后再拍。`,
+          true
+        );
+      } else {
+        setStatus(`照片已获取（${capturedWidth}×${capturedHeight}）。可以开始识别，或重新取景再拍一次。`);
+      }
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "拍照失败，请重试。", true);
     }
@@ -319,12 +386,21 @@
     try {
       const cameraConfig = cameraApi?.getConfig?.() || {};
       logCanvasStats("analyze-before", session.sourceCanvas);
+      // 摄像头提供更高分辨率时，按比例放大分析画布：打印标签在分析图上更清晰，
+      // 模板匹配与操作数识别都会更稳（RV2 上代价约 1-2 秒）。
+      const highResolution = session.sourceCanvas.width >= 1600 || session.sourceCanvas.height >= 1200;
+      const analysisMaxWidth = highResolution
+        ? Math.max(Number(cameraConfig.analysisMaxWidth) || 880, 960)
+        : cameraConfig.analysisMaxWidth;
+      const analysisMaxHeight = highResolution
+        ? Math.max(Number(cameraConfig.analysisMaxHeight) || 680, 760)
+        : cameraConfig.analysisMaxHeight;
       const result = await vision.analyzeCanvas(session.sourceCanvas, {
         runOcr: dom.ocrToggle.checked,
         allowNetworkOcr: cameraConfig.networkOcr !== false,
         instructionDefinitions: bridge.instructionDefinitions,
-        maxAnalysisWidth: cameraConfig.analysisMaxWidth,
-        maxAnalysisHeight: cameraConfig.analysisMaxHeight,
+        maxAnalysisWidth: analysisMaxWidth,
+        maxAnalysisHeight: analysisMaxHeight,
         onProgress: (message) => setStatus(message)
       });
       logCanvasStats("analyze-after", session.sourceCanvas);

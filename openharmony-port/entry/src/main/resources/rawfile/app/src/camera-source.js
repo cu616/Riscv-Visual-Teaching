@@ -279,6 +279,8 @@
         width: Number(info.width) || 0,
         height: Number(info.height) || 0,
         device: String(info.device || ""),
+        driver: String(info.driver || ""),
+        card: String(info.card || info.driver || ""),
         format: String(info.format || "").toUpperCase(),
         version: String(info.version || ""),
         fps: Number(info.fps) || 0
@@ -319,9 +321,9 @@
       id: `helper:${helper.baseUrl}`,
       provider: "helper",
       label: helper.device
-        ? `USB 摄像头（板端服务 · ${helper.device}）`
+        ? `USB 摄像头（板端服务 · ${helper.device}${helper.width ? ` · ${helper.width}×${helper.height}` : ""}）`
         : "USB 摄像头（板端服务）",
-      detail: `${helper.format || "MJPEG"} ${helper.width}x${helper.height} · ${helper.baseUrl}`,
+      detail: `${helper.card || helper.driver || ""} ${helper.format || "MJPEG"} ${helper.width}x${helper.height} · ${helper.baseUrl}`.trim(),
       baseUrl: helper.baseUrl,
       info: helper.info
     }));
@@ -404,7 +406,7 @@
       mode: "helper-frame",
       width: state.active.width,
       height: state.active.height,
-      hint: "已连接板端 USB 摄像头。请让所有标签正对镜头，再点击“拍照”。"
+      hint: `已连接板端 USB 摄像头（${state.active.width}×${state.active.height}）。请让所有积木标签清晰、完整入镜（固定焦距摄像头建议距离 30–60cm），再点击“拍照”。`
     };
   }
 
@@ -454,7 +456,12 @@
         current.onStatus?.({ state: "reconnecting", message: token.lastError });
       }
       if (!active()) break;
-      await sleep(state.config.helperPollInterval);
+      // 高分辨率帧解码更贵：1920x1080 时把预览取帧间隔放宽到 ~480ms，
+      // 避免预览把板端 CPU 吃满导致整体卡顿（拍照仍用全分辨率画面）。
+      const interval = (current.width >= 1600)
+        ? Math.max(state.config.helperPollInterval, 480)
+        : state.config.helperPollInterval;
+      await sleep(interval);
     }
   }
 
@@ -521,7 +528,7 @@
     state.devices = devices;
     if (!devices.length) {
       state.lastError = isOpenHarmony()
-        ? "没有发现可用摄像头。可在“摄像头诊断”里查看板端 USB 摄像头与伴随服务状态。"
+        ? "没有发现摄像头：板端 helper 服务可能未启动。请在电脑执行 npm run oh:board:up 一键恢复，再点“重新探测”。"
         : "没有发现可用摄像头，请连接外接摄像头或改用上传照片。";
     } else {
       state.lastError = "";

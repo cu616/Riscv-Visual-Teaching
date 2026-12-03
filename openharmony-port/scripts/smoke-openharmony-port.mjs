@@ -190,6 +190,22 @@ if (!visionController.includes("resetAnalysisResult") || !visionController.inclu
 if (!/OpenHarmony\|ArkWeb/i.test(appScript)) {
   throw new Error("app.js must detect the OpenHarmony runtime via UA (ArkWeb proxy injection is late).");
 }
+const visionSource = await readFile(join(appRoot, "src", "vision.js"), "utf8");
+if (!visionSource.includes("analyzeCroppedRegion") || !visionSource.includes("coloredRegionBoundingBox")) {
+  throw new Error("vision.js must keep the far-shot auto-crop fallback (analyzeCroppedRegion).");
+}
+const selftestSource = await readFile(join(appRoot, "src", "vision-selftest.js"), "utf8");
+if (!selftestSource.includes("runFarShotSelfTest")) {
+  throw new Error("vision-selftest.js must include the far-shot regression case.");
+}
+const ohHelperSource = await readFile(join(portRoot, "native", "ohcamera", "ohcamera.c"), "utf8");
+if (!ohHelperSource.includes("frame_stall_timeout") || !ohHelperSource.includes("V4L2_CID_FOCUS_AUTO")) {
+  throw new Error("ohcamera.c must keep the camera watchdog + autofocus handling.");
+}
+const boardUpScript = await readFile(join(portRoot, "scripts", "board-up.ps1"), "utf8");
+if (!boardUpScript.includes("ohcamera-deploy.ps1")) {
+  throw new Error("board-up.ps1 must bootstrap the camera helper.");
+}
 const ohBridge = await readFile(join(appRoot, "openharmony-bridge.js"), "utf8");
 if (!ohBridge.includes("ArkWeb") || ohBridge.includes("const bridge = window.OpenHarmonyBridge;")) {
   throw new Error("openharmony-bridge.js must resolve the ArkWeb proxy lazily with UA fallback.");

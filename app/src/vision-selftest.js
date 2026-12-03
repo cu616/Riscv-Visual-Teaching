@@ -134,6 +134,45 @@
     }
   }
 
+  /* 远距离拍摄兜底验证：把样例照片缩小到 16% 贴到大画布中央，
+   * 首轮识别会失败，自动裁切放大重试应能恢复出完整指令。 */
+  async function runFarShotSelfTest(sourceCanvas, definitions) {
+    const big = document.createElement("canvas");
+    big.width = 2400;
+    big.height = 1800;
+    const context = big.getContext("2d");
+    context.fillStyle = "#a88a6a";
+    context.fillRect(0, 0, big.width, big.height);
+    const targetWidth = Math.round(big.width * 0.16);
+    const targetHeight = Math.round(sourceCanvas.height * (targetWidth / sourceCanvas.width));
+    context.drawImage(
+      sourceCanvas,
+      Math.round((big.width - targetWidth) / 2),
+      Math.round((big.height - targetHeight) / 2),
+      targetWidth,
+      targetHeight
+    );
+    const started = Date.now();
+    const result = await window.RiscVVision.analyzeCanvas(big, {
+      instructionDefinitions: definitions,
+      runOcr: true,
+      allowNetworkOcr: false,
+      maxAnalysisWidth: 960,
+      maxAnalysisHeight: 760
+    });
+    return {
+      analyzeMs: Date.now() - started,
+      blocks: result.detections.length,
+      instructions: result.drafts.length,
+      program: result.drafts.map((draft) => ({
+        opcode: draft.opcode,
+        labelTag: draft.labelTag || "",
+        values: draft.values
+      })),
+      warnings: result.warnings
+    };
+  }
+
   async function runSelfTest(url = DEFAULT_SAMPLE(), options = {}) {
     try {
       const startedAt = Date.now();
@@ -156,6 +195,12 @@
         maxAnalysisHeight: options.maxAnalysisHeight,
         onProgress: (message) => console.log(`[vision-selftest] ${message}`)
       });
+      let farShot = null;
+      try {
+        farShot = await runFarShotSelfTest(canvas, definitions);
+      } catch (error) {
+        farShot = { error: String(error) };
+      }
       const summary = {
         sample: url.startsWith("data:") ? "embedded-sample" : url,
         imageSize: `${canvas.width}x${canvas.height}`,
@@ -163,6 +208,7 @@
         analyzeMs: Date.now() - analysisStart,
         blocks: result.detections.length,
         instructions: result.drafts.length,
+        farShot,
         cropDebug: buildCropDebug(canvas, result),
         detections: result.detections.map((detection) => ({
           kind: detection.kind,

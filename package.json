@@ -23,6 +23,7 @@
     "desktop:dev": "npm --prefix ./desktop run dev",
     "desktop:electron": "npm --prefix ./desktop run dev:electron",
     "desktop:check": "npm --prefix ./desktop run check",
-    "desktop:test": "npm --prefix ./desktop run test:core"
+    "desktop:test": "npm --prefix ./desktop run test:core",
+    "oh:board:up": "powershell -NoProfile -ExecutionPolicy Bypass -File ./openharmony-port/scripts/board-up.ps1"
   }
 }

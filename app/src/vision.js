@@ -1386,6 +1386,133 @@
     }
   }
 
+  /* 远距离/手持拍摄时，积木只占画面一小块，960 分析画布下标签太小匹配不上。
+   * 这里在首轮识别失败（没有重建出指令）时，自动框出积木区域并放大重识别一次。
+   * 返回值坐标会映射回整幅分析画布坐标系，前端叠加标记仍然对齐。 */
+  function coloredRegionBoundingBox(imageData) {
+    const width = imageData.width;
+    const height = imageData.height;
+    const data = imageData.data;
+    const step = Math.max(1, Math.floor(Math.min(width, height) / 240));
+    let minX = width;
+    let minY = height;
+    let maxX = -1;
+    let maxY = -1;
+    let colored = 0;
+    let sampled = 0;
+    for (let y = 0; y < height; y += step) {
+      for (let x = 0; x < width; x += step) {
+        const offset = (y * width + x) * 4;
+        const red = data[offset];
+        const green = data[offset + 1];
+        const blue = data[offset + 2];
+        const high = Math.max(red, green, blue);
+        const low = Math.min(red, green, blue);
+        sampled += 1;
+        const saturation = high === 0 ? 0 : (high - low) / high;
+        if (high > 50 && saturation > 0.42) {
+          colored += 1;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < 0 || sampled === 0) return null;
+    if (colored < sampled * 0.02) return null;
+    return { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 };
+  }
+
+  function inflateRect(rect, marginX, marginY, boundsWidth, boundsHeight) {
+    const x = Math.max(0, rect.x - marginX);
+    const y = Math.max(0, rect.y - marginY);
+    const right = Math.min(boundsWidth, rect.x + rect.width + marginX);
+    const bottom = Math.min(boundsHeight, rect.y + rect.height + marginY);
+    return { x, y, width: Math.max(1, right - x), height: Math.max(1, bottom - y) };
+  }
+
+  async function analyzeCroppedRegion(sourceCanvas, analysis, detections, imageData, options, onProgress) {
+    let region = null;
+    if (detections.length >= 2) {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const detection of detections) {
+        const rect = detection.stickerRect || detection;
+        if (!Number.isFinite(rect.x) || !Number.isFinite(rect.y)) continue;
+        minX = Math.min(minX, rect.x);
+        minY = Math.min(minY, rect.y);
+        maxX = Math.max(maxX, rect.x + rect.width);
+        maxY = Math.max(maxY, rect.y + rect.height);
+      }
+      if (Number.isFinite(minX) && Number.isFinite(minY)) {
+        region = { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+      }
+    }
+    if (!region) region = coloredRegionBoundingBox(imageData);
+    if (options.debugCrop) {
+      console.log(`[vision-crop] detections=${detections.length} region=${region ? `${Math.round(region.width)}x${Math.round(region.height)}` : "none"}`);
+    }
+    if (!region || !region.width || !region.height) return null;
+    const analysisWidth = analysis.canvas.width;
+    const analysisHeight = analysis.canvas.height;
+    const scale = analysis.scale;
+    const marginX = Math.max(24, region.width * 0.14);
+    const marginY = Math.max(24, region.height * 0.18);
+    const inflated = inflateRect(region, marginX, marginY, analysisWidth, analysisHeight);
+    const sourceRect = inflateRect({
+      x: inflated.x / scale,
+      y: inflated.y / scale,
+      width: inflated.width / scale,
+      height: inflated.height / scale
+    }, 0, 0, sourceCanvas.width, sourceCanvas.height);
+    // 裁剪区域太小/太大都不值得重试。
+    if (sourceRect.width < Math.max(160, sourceCanvas.width * 0.04) || sourceRect.height < Math.max(120, sourceCanvas.height * 0.04)) return null;
+    if (sourceRect.width > sourceCanvas.width * 0.92 && sourceRect.height > sourceCanvas.height * 0.92) return null;
+    const cropCanvas = document.createElement("canvas");
+    cropCanvas.width = Math.max(1, Math.round(sourceRect.width));
+    cropCanvas.height = Math.max(1, Math.round(sourceRect.height));
+    const cropContext = cropCanvas.getContext("2d");
+    cropContext.drawImage(sourceCanvas,
+      sourceRect.x, sourceRect.y, sourceRect.width, sourceRect.height,
+      0, 0, cropCanvas.width, cropCanvas.height);
+    onProgress?.("正在放大积木区域重新识别…");
+    const cropped = await analyzeCanvas(cropCanvas, { ...options, skipAutoCrop: true });
+    if (options.debugCrop) {
+      console.log(`[vision-crop] sourceRect=${Math.round(sourceRect.width)}x${Math.round(sourceRect.height)} croppedBlocks=${cropped.detections.length} croppedDrafts=${cropped.drafts.length}`);
+    }
+    if (!cropped.drafts.length) return null;
+    // 映射回整幅分析画布坐标：裁剪分析坐标 -> 裁剪源像素 -> 整幅源像素 -> 整幅分析坐标
+    const croppedScaleX = cropped.analysisWidth / cropCanvas.width;
+    const croppedScaleY = cropped.analysisHeight / cropCanvas.height;
+    const toAnalysisX = (value) => (value / croppedScaleX + sourceRect.x) * scale;
+    const toAnalysisY = (value) => (value / croppedScaleY + sourceRect.y) * scale;
+    const toAnalysisWidth = (value) => (value / croppedScaleX) * scale;
+    const toAnalysisHeight = (value) => (value / croppedScaleY) * scale;
+    for (const detection of cropped.detections) {
+      detection.x = toAnalysisX(detection.x);
+      detection.y = toAnalysisY(detection.y);
+      detection.width = toAnalysisWidth(detection.width);
+      detection.height = toAnalysisHeight(detection.height);
+      detection.centerX = toAnalysisX(detection.centerX);
+      detection.centerY = toAnalysisY(detection.centerY);
+      detection.area = detection.width * detection.height;
+      if (detection.stickerRect) {
+        detection.stickerRect = {
+          x: toAnalysisX(detection.stickerRect.x),
+          y: toAnalysisY(detection.stickerRect.y),
+          width: toAnalysisWidth(detection.stickerRect.width),
+          height: toAnalysisHeight(detection.stickerRect.height)
+        };
+      }
+    }
+    cropped.analysisWidth = analysisWidth;
+    cropped.analysisHeight = analysisHeight;
+    return cropped;
+  }
+
   async function analyzeCanvas(sourceCanvas, options = {}) {
     if (!sourceCanvas?.width || !sourceCanvas?.height) {
       throw new Error("请先拍照或选择一张积木照片。");
@@ -1432,6 +1559,17 @@
       warnings.push(`打印标签 ${item.rawText.toUpperCase()} 暂不支持，请删除该指令或手动选择支持的指令。`);
     });
     const drafts = mapLayout(detections, options.instructionDefinitions || {});
+    if (!options.skipAutoCrop && !drafts.length) {
+      try {
+        const fallback = await analyzeCroppedRegion(sourceCanvas, analysis, detections, imageData, options, onProgress);
+        if (fallback) {
+          onProgress("识别完成，请核对结果。");
+          return fallback;
+        }
+      } catch (error) {
+        warnings.push(error instanceof Error ? error.message : "放大区域重试失败，请手动校正。");
+      }
+    }
     const attached = new Set(drafts.flatMap((draft) => draft.operands));
     for (const draft of drafts) if (draft.definitionLabel) attached.add(draft.definitionLabel);
     const looseLabels = detections.filter((item) => item.kind === "label" && !attached.has(item));
