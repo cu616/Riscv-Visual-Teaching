@@ -475,3 +475,33 @@ helper `/info` 返回 `DSA HD USB Camera 1920x1080 MJPG` 且画面正常；
 真机压力测试：App 内连续 4 次 Q8 ↔ DSA 切换（1920×1080 自动分辨率），
 helper 每次都正确切换（/dev/video20 ↔ /dev/video22），App 无崩溃、无 RenderExited，
 屏幕平均亮度保持正常（209），预览始终有画面。
+
+### 板端 helper 开机自启（解决"重启后又识别不到摄像头"）
+
+板子重启后 /data/local/tmp 下的 helper 进程不会自动恢复，App 就会提示找不到摄像头。
+现已把 helper 注册为 OpenHarmony init 服务，实现开机自启：
+
+- 二进制：`/vendor/bin/ohcamera`
+- 服务配置：`/vendor/etc/init/ohcamera.cfg`
+  （service `ohcamera_helper`，job `prepare_for_ohcamera`，uid root、gid 含 camera_host 以便访问 /dev/video*）
+- 日志仍写 `/data/local/tmp/ohcamera.log`
+
+安装（只需做一次，/vendor 需临时 remount rw，重启后自动恢复只读）：
+
+```powershell
+npm run oh:board:autostart:install   # = scripts/install-board-autostart.ps1
+hdc shell reboot                     # 重启后验证
+hdc shell pidof ohcamera             # 应能直接看到 pid
+```
+
+真机已验证：重启后无需任何手动命令，helper 自动监听
+`/dev/video20`（Q8 HD Webcam 1920×1080 MJPG），`/devices` 也能列出 Q8 + DSA 两台摄像头。
+
+移除自启：
+
+```powershell
+hdc shell "mount -o rw,remount /vendor; rm -f /vendor/etc/init/ohcamera.cfg /vendor/bin/ohcamera; sync"
+```
+
+> 说明：这是开发板系统分区的本地改动，系统 OTA/恢复出厂后需要重新执行一次安装脚本；
+> 若不想改系统分区，仍可每次重启后在电脑上运行 `npm run oh:board:up` 手动恢复。

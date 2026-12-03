@@ -222,6 +222,14 @@ const ohHelperSource = await readFile(join(portRoot, "native", "ohcamera", "ohca
 if (!ohHelperSource.includes("frame_stall_timeout") || !ohHelperSource.includes("V4L2_CID_FOCUS_AUTO")) {
   throw new Error("ohcamera.c must keep the camera watchdog + autofocus handling.");
 }
+const autostartScript = await readFile(join(portRoot, "scripts", "install-board-autostart.ps1"), "utf8");
+if (!autostartScript.includes("ohcamera-init.cfg")) {
+  throw new Error("install-board-autostart.ps1 must install the init service config.");
+}
+const initTemplate = await readFile(join(portRoot, "scripts", "templates", "ohcamera-init.cfg"), "utf8");
+if (!initTemplate.includes("ohcamera_helper") || !initTemplate.includes("prepare_for_ohcamera")) {
+  throw new Error("ohcamera-init.cfg template must define the ohcamera_helper service/job.");
+}
 const boardUpScript = await readFile(join(portRoot, "scripts", "board-up.ps1"), "utf8");
 if (!boardUpScript.includes("ohcamera-deploy.ps1")) {
   throw new Error("board-up.ps1 must bootstrap the camera helper.");
