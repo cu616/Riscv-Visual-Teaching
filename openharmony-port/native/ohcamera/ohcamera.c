@@ -73,7 +73,7 @@ typedef int oh_socket_t;
 #define OH_PID() ((long)getpid())
 #endif
 
-#define OHCAM_VERSION "1.2.0"
+#define OHCAM_VERSION "1.2.1"
 #define OHCAM_MAX_BUFFERS 4
 #define OHCAM_MAX_DEVICES 32
 #define OHCAM_MAX_REQUEST 8192
@@ -1214,19 +1214,20 @@ static void handle_configure_request(oh_socket_t client, oh_source_t *source, oh
   config->width = (uint32_t)width;
   config->height = (uint32_t)height;
   camera_close(&source->camera);
+  oh_sleep_ms(200);
   if (camera_open_device(&source->camera, config) != 0 || camera_start_streaming(&source->camera) != 0) {
     snprintf(reason, sizeof(reason), "camera open failed with the requested settings");
     failed = 1;
     camera_close(&source->camera);
   } else {
     int warmup = 0;
-    while (warmup < 100 && !source->camera.has_frame) {
+    while (warmup < 300 && !source->camera.has_frame) {
       camera_drain(&source->camera);
       oh_sleep_ms(20);
       warmup += 1;
     }
     if (!source->camera.has_frame) {
-      snprintf(reason, sizeof(reason), "camera opened but produced no frames");
+      snprintf(reason, sizeof(reason), "camera opened but produced no frames within 6s");
       failed = 1;
     }
   }

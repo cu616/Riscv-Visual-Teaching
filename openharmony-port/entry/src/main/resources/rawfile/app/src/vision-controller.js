@@ -158,8 +158,9 @@
       setStatus("请先选择一个摄像头。", true);
       return;
     }
+    const previousCameraId = session.activeCameraId;
     stopCamera();
-    setStatus("正在请求摄像头权限…");
+    setStatus(device.provider === "helper" ? "正在切换摄像头并等待画面…" : "正在请求摄像头权限…");
     dom.startCamera.disabled = true;
     try {
       const resolution = parseResolutionChoice(dom.cameraResolution?.value);
@@ -181,6 +182,11 @@
         canvas: dom.preview,
         width: 1920,
         height: 1080,
+        onStatus: (status) => {
+          if (status?.state === "reconnecting") {
+            setStatus("摄像头画面中断，正在自动重连…", true);
+          }
+        },
         ...helperConfigure
       });
       session.camera = opened;
@@ -191,6 +197,7 @@
         dom.video.hidden = true;
         dom.preview.hidden = false;
       }
+      session.activeCameraId = device.id;
       dom.emptyState.hidden = true;
       dom.captureFrame.disabled = false;
       dom.startCamera.textContent = "重新取景";
@@ -199,7 +206,37 @@
       dom.cameraSelect.value = device.id;
     } catch (error) {
       stopCamera();
-      setStatus(readableCameraError(error), true);
+      // 切换失败时自动切回上一个可用摄像头，避免用户停在黑屏上。
+      let restored = false;
+      if (previousCameraId && previousCameraId !== device.id) {
+        const previousDevice = cameraApi.findDevice(previousCameraId);
+        if (previousDevice) {
+          try {
+            const reopened = await cameraApi.startPreview(previousDevice, {
+              video: dom.video,
+              canvas: dom.preview,
+              width: 1920,
+              height: 1080
+            });
+            session.camera = reopened;
+            session.activeCameraId = previousCameraId;
+            if (reopened.mode !== "browser-video") {
+              dom.video.hidden = true;
+              dom.preview.hidden = false;
+            }
+            dom.emptyState.hidden = true;
+            dom.captureFrame.disabled = false;
+            dom.startCamera.textContent = "重新取景";
+            restored = true;
+          } catch {
+            restored = false;
+          }
+        }
+      }
+      const message = readableCameraError(error);
+      setStatus(restored ? `${message}（已自动切回上一个摄像头）` : message, true);
+      await refreshCameraList();
+      if (session.activeCameraId) dom.cameraSelect.value = session.activeCameraId;
     } finally {
       dom.startCamera.disabled = false;
     }

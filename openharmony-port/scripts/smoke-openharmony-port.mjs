@@ -190,6 +190,14 @@ if (!visionController.includes("resetAnalysisResult") || !visionController.inclu
 if (!/OpenHarmony\|ArkWeb/i.test(appScript)) {
   throw new Error("app.js must detect the OpenHarmony runtime via UA (ArkWeb proxy injection is late).");
 }
+const switchGuard = await readFile(join(appRoot, "src", "camera-source.js"), "utf8");
+if (!switchGuard.includes("helperFrameReadyTimeout")) {
+  throw new Error("camera-source.js must wait for the first frame after switching cameras.");
+}
+const controllerGuard = await readFile(join(appRoot, "src", "vision-controller.js"), "utf8");
+if (!controllerGuard.includes("previousCameraId")) {
+  throw new Error("vision-controller.js must restore the previous camera when a switch fails.");
+}
 const cameraSourceText = await readFile(join(appRoot, "src", "camera-source.js"), "utf8");
 if (!cameraSourceText.includes("fetchHelperDevices") || !cameraSourceText.includes("configureHelper")) {
   throw new Error("camera-source.js must support board camera/resolution selection (/devices + /configure).");

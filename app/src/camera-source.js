@@ -34,6 +34,7 @@
       helperUrls: DEFAULT_HELPER_URLS.slice(),
       helperFrameTimeout: HELPER_FRAME_TIMEOUT,
       helperPollInterval: HELPER_POLL_INTERVAL,
+      helperFrameReadyTimeout: 8000,
       probeHelperOnDesktop: true,
       analysisMaxWidth: 960,
       analysisMaxHeight: 760,
@@ -465,6 +466,23 @@
       frameReady: false
     };
     token.loop = helperPollLoop(token);
+    // 切换设备/分辨率后首帧可能需要 2-4 秒（1920x1080 MJPG + USB 重新协商）。
+    // 在返回前等到第一帧，避免 App 先显示黑屏再"突然出画面"。
+    {
+      const deadline = now() + (Number(state.config.helperFrameReadyTimeout) || 8000);
+      while (now() < deadline) {
+        if (!state.active || state.active.token !== token || token.cancelled) {
+          throw new Error("摄像头启动已取消。");
+        }
+        if (state.active.frameReady) break;
+        await sleep(60);
+      }
+      if (!state.active?.frameReady) {
+        stopPreview();
+        throw new Error(`摄像头已切换，但 ${Math.round((Number(state.config.helperFrameReadyTimeout) || 8000) / 1000)} 秒内没有画面。请重试，或选择其他分辨率/摄像头。`);
+      }
+      if (previewTarget) drawCanvasInto(frameBufferCanvas(), previewTarget);
+    }
     return {
       mode: "helper-frame",
       width: state.active.width,
