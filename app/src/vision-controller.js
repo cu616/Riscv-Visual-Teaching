@@ -29,7 +29,8 @@
     diagnose: document.getElementById("visionDiagnoseBtn"),
     refreshCameras: document.getElementById("visionRefreshCamerasBtn"),
     diagnosticsPanel: document.getElementById("visionDiagnosticsPanel"),
-    diagnosticsText: document.getElementById("visionDiagnosticsText")
+    diagnosticsText: document.getElementById("visionDiagnosticsText"),
+    clearLearned: document.getElementById("visionClearLearnedBtn")
   };
 
   const session = {
@@ -83,6 +84,11 @@
       } else {
         setStatus("已发现摄像头，请选择并打开。");
       }
+    });
+    dom.clearLearned?.addEventListener("click", () => {
+      const cleared = vision.clearUserTemplates?.();
+      setStatus(cleared ? "已清空自学习模板（共学到的贴纸样本已移除）。" : "当前没有可清空的自学习模板。");
+      dom.diagnosticsText.textContent = "自学习模板已清空，可重新点“摄像头诊断”查看。";
     });
     dom.resultList?.addEventListener("click", handleResultClick);
     dom.resultList?.addEventListener("change", handleResultChange);
@@ -611,6 +617,45 @@
     return enhanced;
   }
 
+  /* 用户手动修正后，把这张贴纸学成模板（下次直接认出）。 */
+  function normalizeLearnedValue(kind, rawValue) {
+    const value = String(rawValue ?? "").trim();
+    if (!value) return "";
+    try {
+      if (kind === "register") return vision.normalizeRegister(value) || "";
+      if (kind === "immediate") {
+        const immediate = vision.normalizeImmediate(value);
+        return immediate === "" || immediate === null || immediate === undefined ? "" : String(immediate);
+      }
+      if (kind === "label") return vision.normalizePhysicalLabel(value) || "";
+    } catch (error) {
+      return "";
+    }
+    return "";
+  }
+
+  function maybeLearnOperand(operand, rawValue) {
+    if (!operand || !operand.learningImage || !vision.learnPrintedTemplate) return;
+    const value = normalizeLearnedValue(operand.kind, rawValue);
+    if (!value) return;
+    if (operand.value === value && operand.templateMatched) return;
+    if (operand.learnedValue === value) return;
+    const learned = vision.learnPrintedTemplate(operand, value);
+    if (learned) {
+      console.log(`[vision-learn] ${operand.kind}:${value}`);
+      setStatus(`已记住这张「${value}」贴纸，下次识别会更容易。`);
+    }
+  }
+
+  function maybeLearnOpcode(detection, opcode) {
+    if (!detection || !detection.learningImage || !opcode || !vision.learnPrintedTemplate) return;
+    const learned = vision.learnPrintedTemplate(detection, String(opcode).toLowerCase());
+    if (learned) {
+      console.log(`[vision-learn] instruction:${opcode}`);
+      setStatus(`已记住这条「${String(opcode).toUpperCase()}」指令贴纸，下次识别会更容易。`);
+    }
+  }
+
   async function analyzePhoto() {
     if (!session.sourceCanvas.width || session.busy) return;
     setBusy(true);
@@ -850,6 +895,7 @@
       syncDraftFromRow(row, draft);
       draft.opcode = opcodeSuggestion.dataset.visionOpcodeSuggest || "";
       draft.opcodeProvisional = false;
+      maybeLearnOpcode(draft.source, draft.opcode);
       const definition = bridge.instructionDefinitions[draft.opcode];
       draft.values = vision.mapFieldsFromOperands(definition?.fields || [], draft.operands).values;
       validateDraft(draft);
@@ -868,6 +914,7 @@
       draft.values[field] = value;
       const operand = draft.fieldOperands ? draft.fieldOperands[field] : null;
       if (operand) {
+        maybeLearnOperand(operand, value);
         operand.value = value;
         operand.rawText = value;
         operand.templateMatched = true;
@@ -913,6 +960,7 @@
       return;
     }
     draft.opcode = event.target.value;
+    maybeLearnOpcode(draft.source, draft.opcode);
     const definition = bridge.instructionDefinitions[draft.opcode];
     draft.values = vision.mapFieldsFromOperands(definition?.fields || [], draft.operands).values;
     validateDraft(draft);
@@ -963,6 +1011,10 @@
     const draft = session.drafts[Number(row.dataset.visionIndex)];
     if (!draft) return;
     syncDraftFromRow(row, draft);
+    const field = event.target.dataset?.visionField;
+    if (field && draft.fieldOperands) {
+      maybeLearnOperand(draft.fieldOperands[field], event.target.value);
+    }
     updateDraftCardValidation(row, draft);
   }
 
@@ -1097,6 +1149,15 @@
         styleLines.push(`dialogBody overflowY=${dom.preview?.closest(".vision-dialog-body") ? window.getComputedStyle(dom.preview.closest(".vision-dialog-body")).overflowY : "n/a"}`);
       } catch (styleError) {
         styleLines.push(`样式诊断失败: ${styleError}`);
+      }
+      try {
+        const learned = vision.userTemplateSummary?.();
+        styleLines.push("--- 自学习模板 ---");
+        styleLines.push(learned && learned.count
+          ? `已学习 ${learned.count} 个贴纸模板: ${learned.values.join(", ")}`
+          : "暂无（在识别结果里手动修正一次即可学习）");
+      } catch (learnError) {
+        styleLines.push(`自学习模板读取失败: ${learnError}`);
       }
       const allLines = report.lines.concat(styleLines);
       if (dom.diagnosticsText) dom.diagnosticsText.textContent = allLines.join("\n");

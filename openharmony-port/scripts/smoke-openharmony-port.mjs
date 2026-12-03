@@ -194,6 +194,14 @@ const switchGuard = await readFile(join(appRoot, "src", "camera-source.js"), "ut
 if (!switchGuard.includes("helperFrameReadyTimeout")) {
   throw new Error("camera-source.js must wait for the first frame after switching cameras.");
 }
+const learningGuard = await readFile(join(appRoot, "src", "vision.js"), "utf8");
+if (!learningGuard.includes("learnPrintedTemplate") || !learningGuard.includes("userTemplateSummary")) {
+  throw new Error("vision.js must support learning printed-label templates from user corrections.");
+}
+const learningUi = await readFile(join(appRoot, "index.html"), "utf8");
+if (!learningUi.includes("visionClearLearnedBtn")) {
+  throw new Error("index.html must expose the clear-learned-templates control.");
+}
 const instructionGuard = await readFile(join(appRoot, "src", "vision.js"), "utf8");
 if (!instructionGuard.includes("instructionCategoryBank") || !instructionGuard.includes("opcodeCandidatesForStructure")) {
   throw new Error("vision.js must keep category-restricted instruction matching and structure-based opcode candidates.");

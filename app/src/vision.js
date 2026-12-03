@@ -33,6 +33,104 @@
   let ocrWorker = null;
   let ocrScriptPromise = null;
 
+  /* ---------------------------------------------------------------- */
+  /* 从用户修正中学习模板：某张贴纸一直认不出时，用户手动确认一次正确值， */
+  /* 就把这张贴纸的墨水签名存成本地模板，下次识别直接命中。              */
+  /* ---------------------------------------------------------------- */
+  const USER_TEMPLATE_STORAGE_KEY = "riscvVisionUserTemplates";
+  let userTemplatesLoaded = false;
+
+  function loadUserTemplates() {
+    if (userTemplatesLoaded) return;
+    userTemplatesLoaded = true;
+    try {
+      const storage = global.localStorage;
+      if (!storage) return;
+      const stored = storage.getItem(USER_TEMPLATE_STORAGE_KEY);
+      if (!stored) return;
+      const list = JSON.parse(stored);
+      const bank = global.RiscVPrintedLabelTemplates;
+      if (!Array.isArray(list) || !bank?.samples) return;
+      for (const item of list) {
+        if (!item || !item.mask || !item.value) continue;
+        item.source = "user";
+        bank.samples.push(item);
+      }
+    } catch (error) {
+      /* ignore corrupted storage */
+    }
+  }
+
+  function learnPrintedTemplate(detection, value) {
+    try {
+      const printed = global.RiscVPrintedLabels;
+      const image = detection?.learningImage;
+      const text = String(value ?? "").trim();
+      if (!printed || !image || !text) return false;
+      const signature = printed.createSignature(image);
+      if (!signature) return false;
+      const encoded = printed.encodeSignature(signature);
+      const item = {
+        kind: detection.kind,
+        value: text,
+        category: detection.category || detection.kind,
+        supported: true,
+        aspect: encoded.aspect,
+        mask: encoded.mask,
+        source: "user"
+      };
+      const bank = global.RiscVPrintedLabelTemplates;
+      if (bank?.samples) bank.samples.push(item);
+      let stored = [];
+      try {
+        stored = JSON.parse(global.localStorage?.getItem(USER_TEMPLATE_STORAGE_KEY) || "[]");
+        if (!Array.isArray(stored)) stored = [];
+      } catch (error) {
+        stored = [];
+      }
+      const filtered = stored.filter((entry) => !(entry && entry.kind === item.kind && entry.value === item.value));
+      filtered.push(item);
+      try {
+        global.localStorage?.setItem(USER_TEMPLATE_STORAGE_KEY, JSON.stringify(filtered.slice(-120)));
+      } catch (error) {
+        /* storage full: in-memory template still applies this session */
+      }
+      detection.templateMatched = true;
+      detection.value = item.value;
+      detection.rawText = item.value;
+      detection.learningImage = null;
+      detection.learnedValue = item.value;
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function clearUserTemplates() {
+    try {
+      const storage = global.localStorage;
+      if (storage) storage.removeItem(USER_TEMPLATE_STORAGE_KEY);
+    } catch (error) { /* ignore */ }
+    const bank = global.RiscVPrintedLabelTemplates;
+    if (Array.isArray(bank?.samples)) {
+      bank.samples = bank.samples.filter((item) => item && item.source !== "user");
+    }
+    userTemplatesLoaded = true;
+    return true;
+  }
+
+  function userTemplateSummary() {
+    try {
+      const stored = JSON.parse(global.localStorage?.getItem(USER_TEMPLATE_STORAGE_KEY) || "[]");
+      return {
+        count: Array.isArray(stored) ? stored.length : 0,
+        values: Array.isArray(stored) ? stored.map((item) => `${item.kind}:${item.value}`).slice(0, 20) : []
+      };
+    } catch (error) {
+      return { count: 0, values: [] };
+    }
+  }
+
   function clamp(value, min, max) {
     return Math.min(max, Math.max(min, value));
   }
@@ -1480,8 +1578,12 @@
         }
       }
     }
-    if (!match.accepted && !match.unsupported) return false;
+    if (!match.accepted && !match.unsupported) {
+      detection.learningImage = image;
+      return false;
+    }
     detection.suggestions = [];
+    detection.learningImage = null;
     detection.rawText = match.value;
     detection.confidence = match.confidence;
     detection.templateMatched = match.accepted;
@@ -1707,6 +1809,7 @@
 
   async function analyzeCanvas(sourceCanvas, options = {}) {
     enhancedRetryBudget = 3;
+    loadUserTemplates();
     if (!sourceCanvas?.width || !sourceCanvas?.height) {
       throw new Error("请先拍照或选择一张积木照片。");
     }
@@ -1887,6 +1990,9 @@
     normalizeOpcode,
     normalizeRegister,
     normalizePrintedText,
+    learnPrintedTemplate,
+    userTemplateSummary,
+    clearUserTemplates,
     resolveImmediateOcr,
     resolveRegisterOcr,
     scoreDefinitionForOperands,
